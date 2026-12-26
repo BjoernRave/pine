@@ -1408,6 +1408,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const where = {
 				agent: isOtherLocalBot ? (responder.agentId ?? responder.name) : item.agent,
 				session: isOtherLocalBot ? undefined : tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined,
+				outputs: tab.kind === "chat" && !isRemoteBot && !isOtherLocalBot && item.agent === tab.agent,
 			};
 			const ownAgentInfo = store.agent(isOtherLocalBot ? (responder.agentId ?? responder.name) : item.agent);
 			const showBotHeader = Boolean(responder || isRoom);

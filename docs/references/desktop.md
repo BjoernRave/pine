@@ -293,6 +293,15 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 
 ### Rich media, Mermaid, and image lightbox
 
+- **Files in answers**: Click a link such as `[Left badge](exports/left.3mf)` to see its path,
+  copy it, reveal the file locally, or download a copy. **Open in Pine** uses the conversation's
+  Files panel, not an external app. Paths resolve in that conversation's open folder, then the
+  agent's workspace. Use `%20` for spaces and `![caption](exports/photo.png)` for inline images.
+  Links point to the files on disk, not archived copies. Missing or restricted files cannot open.
+- **Model previews**: Click a local STL or 3MF link, then drag or use the arrow keys to rotate.
+  Previews show geometry only (binary or ASCII STL, core `3D/3dmodel.model` meshes in 3MF;
+  no cross-file assemblies, textures or external resources). Limits: 8 MiB per file, 12 MiB of
+  expanded model XML and 50,000 triangles. Other files still have file actions.
 - **Mermaid diagrams**: `mermaid` fenced code blocks (plus unlabeled/`flowchart` blocks that parse
   as Mermaid) render inline as sanitized, theme-aware SVGs (`data:image/svg+xml`, re-rendered on
   theme switches). Actions: toggle diagram/source, copy source, and enlarge in the lightbox.

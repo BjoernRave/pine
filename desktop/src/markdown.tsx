@@ -7,7 +7,8 @@
 //     tags, no style, class or id attributes, and links only to http(s) and mailto. Pictures in
 //     the text itself (`data:`) are kept, which GitHub's rules, Streamdown's default, drop;
 //   - Link: it opens in the owner's browser, only for http(s), it has no href that the page could
-//     follow, and its address stands next to it whenever its words are not the address itself;
+//     follow, and its address stands next to it whenever its words are not the address itself.
+//     Local answer links disclose file actions checked by the daemon, never a launch URL;
 //   - Picture: one at a web address is never fetched because an answer contains it. It is a line
 //     to click, and then the daemon fetches it (the page's own policy allows no address on the
 //     web). One at a path is shown from the agent's workspace, through the daemon; a `data:` png,
@@ -56,6 +57,8 @@ import { Pulse } from "@/components/pulse";
 import { type Heard, Sound } from "@/components/sound";
 import { cn } from "@/lib/utils";
 import { SHARE_MEDIA_PREFIX } from "../../src/live-links.ts";
+import { modelFile, outputPath } from "../../src/output-link.ts";
+import { OutputLink } from "./OutputLink.tsx";
 import { api, bytesOf, media, mediaSrcSet } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { mediaKind, store, useSignal } from "./model.ts";
@@ -121,6 +124,8 @@ const DATA_IMAGE = /^data:image\/(png|jpeg|gif|webp);base64,/i;
 export interface Where {
 	agent: string;
 	session?: string;
+	/** Only a local agent's own conversation answers opt in. Not file previews or guests. */
+	outputs?: boolean;
 	/** A name for this answer that stays the same while the page lives: a sound of it that plays is found again by it. */
 	id?: string;
 	/** On an answer that arrived while the owner was looking at its conversation: its first sound plays by itself, once. */
@@ -203,6 +208,12 @@ function hasPicture(node: HastNode): boolean {
 	return node.tagName === "img" || Boolean(node.children?.some(hasPicture));
 }
 
+function outputTarget(where: Where | undefined, url: string) {
+	if (!where?.outputs || !where.session || where.shareId || where.guestShare || ("onGuestShare" in bridge && bridge.onGuestShare) || store.isPeerTarget(where.agent) || url.startsWith(SHARE_MEDIA_PREFIX)) return;
+	const file = outputPath(url);
+	if (file) return { agent: where.agent, session: where.session, file };
+}
+
 function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) {
 	const where = useContext(WhereContext);
 	const follow = useContext(FollowContext);
@@ -211,18 +222,29 @@ function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) 
 	// A place in the answer itself, as a footnote's number is: its words alone. The way back from a note
 	// to where it was called is no words at all.
 	if (url.startsWith("#user-content-fnref-")) return null;
-	const media = node && hasPicture(node);
+	const linkedImage = node && hasPicture(node);
 	if (follow && url && !url.startsWith("#user-content-") && follow.can(url)) {
 		const go = (e: React.SyntheticEvent) => (e.preventDefault(), follow.go(url));
-		return <>{media ? children : null}<a data-follow={url} role="link" tabIndex={0} className={LINK_CLASS} onClick={go} onKeyDown={(e) => e.key === "Enter" && go(e)}>{media ? url : children}</a></>;
+		return <>{linkedImage ? children : null}<a data-follow={url} role="link" tabIndex={0} className={LINK_CLASS} onClick={go} onKeyDown={(e) => e.key === "Enter" && go(e)}>{linkedImage ? url : children}</a></>;
 	}
 	if (url.startsWith("#")) return <>{children}</>;
+	const target = !follow && outputTarget(where, url);
+	if (target) {
+		const { agent, session, file } = target;
+		const image = !linkedImage && mediaKind(file) === "image" ? (path: string) => <ImageLightbox src={media.workspace(agent, path, session)} alt={shown} /> : undefined;
+		return (
+			<>
+				{linkedImage ? children : null}
+				<OutputLink key={JSON.stringify(target)} {...target} image={image} className={LINK_CLASS}>{linkedImage || !shown ? file : children}</OutputLink>
+			</>
+		);
+	}
 	if (!isWeb(url)) return <span>{url && shown !== url ? <>{children} ({url})</> : children}</span>;
-	const plain = !media && (shown === url || shown === url.replace(/^https?:\/\//, "").replace(/\/$/, ""));
+	const plain = !linkedImage && (shown === url || shown === url.replace(/^https?:\/\//, "").replace(/\/$/, ""));
 	const on = linkHandlers(url, where);
 	return (
 		<>
-			{media ? children : <a data-href={url} title={url} className={LINK_CLASS} {...on}>{children}</a>}
+			{linkedImage ? children : <a data-href={url} title={url} className={LINK_CLASS} {...on}>{children}</a>}
 			{/* Beside the link, not inside it: it is the address in plain letters, not more of the link's words.
 			    It flows with the sentence: a line of its own would cut the link off from where it leads. */}
 			{plain ? null : (
@@ -509,6 +531,8 @@ function Picture({ src, alt, node }: React.ComponentProps<"img"> & ExtraProps) {
 			return <Player kind={kind} src={resolvedSrc} alt={words} sound={sound} />;
 		}
 	}
+	const target = outputTarget(where, url);
+	if (target && modelFile(target.file)) return <OutputLink key={JSON.stringify(target)} {...target} className={LINK_CLASS}>{words || target.file}</OutputLink>;
 	if (where && !where.shareId && !where.guestShare && url && !/^[a-z][a-z0-9+.-]*:/i.test(url)) {
 		const kind = mediaKind(url.split(/[?#]/)[0]);
 		let file = url;
@@ -987,7 +1011,7 @@ const FastBlock = memo(
 );
 
 /** Markdown, drawn into the page. While `live`, the text grows; what the reader opened stays open. `follow` takes the
- *  links that are not web addresses, for text of pine's own: an answer has none, and its such links stay words. */
+ *  links that are not web addresses for text of pine's own. Answer files have their own opt-in instead. */
 export const Markdown = memo(
 	function Markdown({ text, where, live, follow }: { text: string; where?: Where; live?: boolean; follow?: Follow }): ReactNode {
 		const stableWhere = useMemo(
@@ -996,13 +1020,14 @@ export const Markdown = memo(
 					? {
 							agent: where.agent,
 							session: where.session,
+							outputs: where.outputs,
 							id: where.id,
 							arrived: where.arrived,
 							shareId: where.shareId,
 							guestShare: where.guestShare,
 						}
 					: undefined,
-			[where?.agent, where?.session, where?.id, where?.arrived, where?.shareId, where?.guestShare],
+			[where?.agent, where?.session, where?.outputs, where?.id, where?.arrived, where?.shareId, where?.guestShare],
 		);
 		return (
 			<WhereContext.Provider value={stableWhere}>
@@ -1035,6 +1060,9 @@ export const Markdown = memo(
 		a.follow === b.follow &&
 		a.where?.agent === b.where?.agent &&
 		a.where?.session === b.where?.session &&
+		a.where?.outputs === b.where?.outputs &&
+		a.where?.shareId === b.where?.shareId &&
+		a.where?.guestShare === b.where?.guestShare &&
 		a.where?.id === b.where?.id &&
 		a.where?.arrived === b.where?.arrived,
 );
