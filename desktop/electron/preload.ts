@@ -3,6 +3,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { AccessChange, AccessState } from "../../src/access/prefs.ts";
 import type { NotifyOptions } from "./notifications.ts";
+import type { BrowserAudio } from "./browser-audio.ts";
 import type { OutgoingShare, ShareOutcome } from "./share.ts";
 import type { LocalDaemon } from "./service.ts";
 import type { RemoteSpeechOwner, VoiceModelsState, WakeWordPhrase, WakeWordState, WakeWordTriggerEvent } from "../src/bridge.ts";
@@ -145,6 +146,9 @@ const bridge = {
 	 * `index` in front; without a room or bounds nothing is laid over the window. Says whether a page is shown.
 	 */
 	browserShow: (room: string | undefined, index: number, bounds?: { x: number; y: number; width: number; height: number }) => ipcRenderer.invoke("pine:browser-show", room, index, bounds) as Promise<boolean>,
+	browserAudio: () => ipcRenderer.invoke("pine:browser-audio") as Promise<BrowserAudio[]>,
+	onBrowserAudio: on("pine:browser-audio-changed") as (fn: (tabs: BrowserAudio[]) => void) => () => void,
+	browserMute: (room: string, id: string, muted: boolean) => ipcRenderer.invoke("pine:browser-mute", room, id, muted) as Promise<void>,
 	/** The keys go to the page in the panel. */
 	browserFocus: () => ipcRenderer.invoke("pine:browser-focus") as Promise<void>,
 	/** A still picture of the page laid over the panel (a data: address), for while something of the app's own covers that place. */

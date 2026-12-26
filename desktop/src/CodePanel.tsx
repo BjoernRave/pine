@@ -21,6 +21,7 @@ import { AgentView } from "./AgentView.tsx";
 import { useFileTabStrip } from "./AgentFiles.tsx";
 import { Editor } from "./Editor.tsx";
 import { Markdown, Video, type Where } from "./markdown.tsx";
+import { useMediaPlayback } from "./playback.ts";
 import { isMarkdownFile } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
 import { bridge } from "./bridge.ts";
@@ -167,6 +168,9 @@ function ChangeRowSkeleton() {
  */
 export function MediaFile({ kind, src, name, fill }: { kind: "image" | "video" | "audio"; src: string; name: string; fill?: boolean }) {
 	const srcSet = kind === "image" ? mediaSrcSet(src) : undefined;
+	const audio = useRef<HTMLAudioElement>(null);
+	const label = `File preview · ${name}`;
+	useMediaPlayback(audio, label, src);
 	return (
 		<div data-slot="media-file" data-kind={kind} className={fill ? "flex min-h-0 min-w-0 flex-1 items-center justify-center p-3.5" : "p-3.5"}>
 			{kind === "image" ? (
@@ -180,9 +184,9 @@ export function MediaFile({ kind, src, name, fill }: { kind: "image" | "video" |
 					onContextMenu={onMediaContextMenu("image", src)}
 				/>
 			) : kind === "video" ? (
-				<Video className={cn("block rounded-lg bg-black", fill ? "max-h-full max-w-full" : "max-h-90 max-w-[min(100%,var(--container-lg))]")} src={src} onContextMenu={onMediaContextMenu("video", src)} />
+				<Video label={label} className={cn("block rounded-lg bg-black", fill ? "max-h-full max-w-full" : "max-h-90 max-w-[min(100%,var(--container-lg))]")} src={src} onContextMenu={onMediaContextMenu("video", src)} />
 			) : (
-				<audio className="block w-full max-w-md" src={src} controls onContextMenu={onMediaContextMenu("audio", src)} />
+				<audio ref={audio} className="block w-full max-w-md" src={src} controls onContextMenu={onMediaContextMenu("audio", src)} />
 			)}
 		</div>
 	);

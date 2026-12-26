@@ -6,6 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { Speaker } from "@/components/audio-controls";
+import { audioRoom, useSources } from "../playback.ts";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -490,6 +492,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const tab = s.tabs.find((t) => (t.kind === "chat" || t.kind === "peer-chat") && t.agent === agent && t.session === c.session);
 	const { setOpenMobile } = useSidebar();
 	const key = conversationKey(agent, c.session);
+	const sources = useSources(audioRoom(s.service, key));
 	const title = s.titleOf(agent, c.session);
 	const picked = s.selected.has(key);
 	const [renaming, setRenaming] = useState(false);
@@ -514,7 +517,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	};
 	// A click with ⌘ (Ctrl elsewhere) adds the row to the selection or takes it out, one with Shift selects up to it;
 	// neither opens it. Caught on the way down, before the list takes the click for a pick.
-	const selects = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; target: EventTarget }) => s.selectable(c.session) && (held(e) || e.shiftKey) && !(e.target as Element).closest?.("[data-action=more]");
+	const selects = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; target: EventTarget }) => s.selectable(c.session) && (held(e) || e.shiftKey) && !(e.target as Element).closest?.("[data-action=more], [data-action=mute]");
 	const zoneKind = useContext(ZoneAppearance);
 	const inPinnedZone = inPinned || zoneKind === "pinned";
 	const inArchive = zoneKind === "archive" || c.archived !== undefined;
@@ -527,11 +530,11 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const iconTone = mutedRow ? "text-faint/45 group-hover/menu-button:text-faint" : "text-faint";
 	const queued = standing === "queued" ? s.queuedOf(agent, c.session) : undefined;
 	const elapsed = useElapsed(standing === "working" ? s.workingSince(agent, c.session) : undefined);
-	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
+	const time = sources.length ? undefined : elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
 	const showGit = hasGitCounts(git);
 	const gitSummary = git ? gitTitle(git, "worktree") : "";
-	const pad = elapsed
+	const pad = sources.length ? "pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14" : elapsed
 		? elapsed.length > 5
 			? showAgent
 				? "pr-24 group-has-data-[sidebar=menu-action]/menu-item:pr-24"
@@ -666,6 +669,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 						) : null}
 					</span>
 				</SidebarMenuButton>
+				<Speaker sources={sources} name={title} className="absolute top-1 right-7" />
 				{/* More and the trailing avatar share one centre across both zones and the main list (16px from list/zone edge). */}
 				{time || showAgent ? (
 					<SidebarMenuBadge className="gap-2">

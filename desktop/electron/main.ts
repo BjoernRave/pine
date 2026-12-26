@@ -14,6 +14,7 @@ import { handleReleaseFallback } from "../../src/releases.ts";
 import { buildVoice, buildVoiceWindows, Listening, NO_CSC, NOT_HERE, voiceTools } from "../../src/tui/voice.ts";
 import { findProgram, RECORDERS, thisComputer } from "../../src/tui/voice-linux.ts";
 import { BROWSER_SWITCHES, type Bounds, BrowserHost } from "./browser-host.ts";
+import { hasLocalBrowser } from "./browser-audio.ts";
 import type { AccessControl } from "../../src/access/control.ts";
 import type { Cipher } from "../../src/access/host.ts";
 import { ACCESS_FILE, type AccessChange, type AccessPrefs, type AccessState, pairAddress, parseAccessChange, readAccessPrefs } from "../../src/access/prefs.ts";
@@ -425,6 +426,9 @@ function persistOpenWindows(): void {
 
 /** The agents' browsers, tracked per local BrowserWindow: for this computer's pine only, whose browser servers can reach it. */
 const browsers = new BrowserHost({
+	onAudio: (tabs) => {
+		for (const w of windows.values()) if (hasLocalBrowser(w)) sendTo(w, "pine:browser-audio-changed", tabs);
+	},
 	// The window focused last, by the focus events this app saw: the same order focusedWindow() falls back to.
 	inFront: (win) => {
 		let best: ManagedWindow | undefined;
@@ -2255,6 +2259,10 @@ function wire(): void {
 			if (width >= 1 && height >= 1) scaled = { x, y, width, height };
 		}
 		return browsers.show(w.win, typeof key === "string" && !w.host && w.service ? key : undefined, fine(index, 99) ? index : 0, scaled);
+	});
+	handle("pine:browser-audio", (w) => hasLocalBrowser(w) ? browsers.audio() : []);
+	handle("pine:browser-mute", (w, room: unknown, id: unknown, muted: unknown) => {
+		if (hasLocalBrowser(w)) browsers.mute(room, id, muted);
 	});
 	handle("pine:browser-focus", (w) => browsers.focus(w.win));
 	handle("pine:browser-picture", (w) => browsers.picture(w.win));

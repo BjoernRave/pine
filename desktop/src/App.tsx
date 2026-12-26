@@ -15,6 +15,9 @@ import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, 
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
 import { api, bytesOf, type Notice } from "./api.ts";
 import { bridge } from "./bridge.ts";
+import { AudioRoom, audioRoom, audioTabKey, useBrowserAudio } from "./playback.ts";
+import { AudioMenu } from "@/components/audio-controls";
+import { stopBackgroundSounds } from "@/components/sound";
 import { CodePanel } from "./CodePanel.tsx";
 import { COMMANDS } from "./commands.ts";
 import { TabMenu, type TabMenuAction } from "@/components/tab-menu";
@@ -1647,6 +1650,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 			{tail ? (
 				<>
 					<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
+					<AudioMenu />
 					<AttentionTrigger noDrag />
 					<WindowControls />
 				</>
@@ -1717,6 +1721,7 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 				<NewConversationButton disabled={s.loadingWorkspace} noDrag />
 			</div>
 			<span data-slot="drag-space" className="h-full min-w-0 flex-1" />
+			<AudioMenu />
 			<AttentionTrigger noDrag />
 			<WindowControls />
 		</header>
@@ -1765,13 +1770,16 @@ class TabBoundary extends Component<{ what: string; close: () => void; children:
 function Body({ item }: { item: string }) {
 	const s = useModel(store);
 	const pane = paneOf(item);
-	if (pane === "code") return s.codeTab ? <TabBoundary key={`code:${s.codeTab.id}`} what="code panel" close={() => (s.close("code"), s.touch())}><CodePanel tab={s.codeTab} /></TabBoundary> : <PaneFrame><Empty><EmptyHeader><EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia><EmptyTitle>No conversation is open</EmptyTitle><EmptyDescription>The code panel shows the files, changes, terminal, browser and design canvas for the most recent conversation. Open a conversation to use it.</EmptyDescription></EmptyHeader></Empty></PaneFrame>;
-	if (pane === "view") return <ViewAside />;
+	const room = (key: string) => bridge.browserAudio ? audioRoom(s.service, key) : undefined;
+	if (pane === "code") return s.codeTab ? <TabBoundary key={`code:${s.codeTab.id}`} what="code panel" close={() => (s.close("code"), s.touch())}><AudioRoom value={room(audioTabKey(s.codeTab))}><CodePanel tab={s.codeTab} /></AudioRoom></TabBoundary> : <PaneFrame><Empty><EmptyHeader><EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia><EmptyTitle>No conversation is open</EmptyTitle><EmptyDescription>The code panel shows the files, changes, terminal, browser and design canvas for the most recent conversation. Open a conversation to use it.</EmptyDescription></EmptyHeader></Empty></PaneFrame>;
+	if (pane === "view") return <AudioRoom value={room("view")}><ViewAside /></AudioRoom>;
 	const tab = s.tabOf(item);
 	if (!tab) return <NoTab />;
 	return (
 		<TabBoundary key={tab.id} what={tab.kind === "chat" ? `conversation` : tab.kind} close={() => s.closeTab(tab)}>
-			{tab.kind === "settings" ? <Settings /> : tab.kind === "manual" ? <Manual /> : tab.kind === "files" ? <HomeFiles /> : tab.kind === "events" ? <Events tab={tab} /> : tab.kind === "machine" ? <MachineConversation key={tab.id} tab={tab} /> : tab.kind === "live-share" ? <LiveShareTab tab={tab} /> : <Conversation key={tab.id} tab={tab} />}
+			<AudioRoom value={room(audioTabKey(tab))}>
+				{tab.kind === "settings" ? <Settings /> : tab.kind === "manual" ? <Manual /> : tab.kind === "files" ? <HomeFiles /> : tab.kind === "events" ? <Events tab={tab} /> : tab.kind === "machine" ? <MachineConversation key={tab.id} tab={tab} /> : tab.kind === "live-share" ? <LiveShareTab tab={tab} /> : <Conversation key={tab.id} tab={tab} />}
+			</AudioRoom>
 		</TabBoundary>
 	);
 }
@@ -2670,6 +2678,12 @@ export function App() {
 
 function OwnerApp() {
 	const s = useModel(store);
+	useBrowserAudio(s.service);
+	// Switching tabs unmounts a transcript, but only closing a tab should end its background clips.
+	useLayoutEffect(() => {
+		if (bridge.browserAudio) stopBackgroundSounds(new Set(s.tabs.map((tab) => audioRoom(s.service, audioTabKey(tab)))));
+	}, [s.service, s.tabs]);
+	useLayoutEffect(() => bridge.browserAudio ? () => stopBackgroundSounds() : undefined, []);
 	const [help, setHelp] = useState(false);
 	useEffect(() => void s.boot(), [s]);
 	useSignal("help", () => setHelp(true));

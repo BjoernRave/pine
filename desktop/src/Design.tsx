@@ -6,7 +6,8 @@ import {
 	UploadIcon,
 	XIcon,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AudioRoom, previewAudio } from "./playback.ts";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import {
 	type CssTokenUpdate,
@@ -94,6 +95,7 @@ import {
 
 interface FrameConnection {
 	port: MessagePort;
+	audio: ReturnType<typeof previewAudio>;
 	ready: boolean;
 	rendered?: { html: string; assets: FrameBundle["assets"] };
 	scripted?: boolean;
@@ -252,6 +254,7 @@ const ImageFrameStage = memo(function ImageFrameStage({
 
 export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const { agent, design, focusSeq, agentTick, codeTick } = useTabDesignState(tab);
+	const room = useContext(AudioRoom);
 	const fullscreen = useSyncExternalStore(store.subscribe, () => store.designFullscreen);
 	const fullscreenRef = useRef(fullscreen);
 	fullscreenRef.current = fullscreen;
@@ -524,6 +527,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		iframeElsRef.current.delete(file);
 		const connection = portsRef.current.get(file);
 		if (connection) {
+			connection.audio.close();
 			connection.port.onmessage = null;
 			connection.port.close();
 			portsRef.current.delete(file);
@@ -1965,21 +1969,23 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			if (!matchedFile || !matchedWin || portsRef.current.has(matchedFile)) return;
 			const file = matchedFile;
 			const { port1, port2 } = new MessageChannel();
-			const connection: FrameConnection = { port: port1, ready: false };
+			const audio = previewAudio(room, `Design · ${file}`, (message) => port1.postMessage(message));
+			const connection: FrameConnection = { port: port1, ready: false, audio };
 			port1.onmessage = (pe: MessageEvent) => {
 				const pm = pe.data;
 				if (!pm || typeof pm !== "object" || portsRef.current.get(file) !== connection) return;
 				if (pm.type === "port-ready") {
 					connection.ready = true;
 					setBootTick((tick) => tick + 1);
-				} else if (connection.ready) onFrameMessageRef.current(file, pm);
+				} else if (connection.ready && pm.type === "audio") audio.receive(pm);
+				else if (connection.ready) onFrameMessageRef.current(file, pm);
 			};
-			matchedWin.postMessage({ type: "init-port" }, "*", [port2]);
+			matchedWin.postMessage({ type: "init-port", audio: Boolean(room) }, "*", [port2]);
 			portsRef.current.set(file, connection);
 		};
 		window.addEventListener("message", onBootstrap);
 		return () => window.removeEventListener("message", onBootstrap);
-	}, []);
+	}, [room]);
 
 	// Attach non-passive wheel, WebKit gesture pinch, and mobile two-finger touch listeners directly to the canvas.
 	useEffect(() => {

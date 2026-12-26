@@ -2,14 +2,17 @@
 // scripts and nothing else, so it has an origin of its own that is nobody's: it cannot reach the
 // page's bridge, its storage, the daemon or the web (the frame's policy allows no address at all).
 // The panel hands it the view's code and, from then on, the state of pine with everything that could
-// be private taken out (view-state.ts). A view tells the panel what to show or open, and nothing else.
+// be private taken out (view-state.ts). A view tells the panel what to show or open. The frame can
+// report its own playback state but never names a source or controls anything outside the sandbox.
 //
 // "pine/view", the one thing a view imports, is pine's src/view-kit.ts: the frame makes a module of it
 // and points the view's import at that module.
 import * as kit from "../../src/view-kit.ts";
+import { frameAudio } from "./frame-audio.ts";
 import type { ViewHappening, ViewHost, ViewState, ViewTarget } from "../../src/view-kit.ts";
 
-type In = { type: "load"; code: string; state: ViewState } | { type: "state"; state: ViewState } | { type: "happening"; happening: ViewHappening };
+let mute: ReturnType<typeof frameAudio> | undefined;
+type In = { type: "mute"; muted: boolean } | { type: "load"; code: string; state: ViewState; audio?: boolean } | { type: "state"; state: ViewState } | { type: "happening"; happening: ViewHappening };
 
 const root = document.getElementById("root")!;
 let state: ViewState | undefined;
@@ -17,7 +20,7 @@ let started = false;
 const onState = new Set<(s: ViewState) => void>();
 const onHappening = new Set<(h: ViewHappening) => void>();
 
-const tell = (message: { type: "booted" } | { type: "ready" } | { type: "error"; message: string } | { type: "select"; target?: ViewTarget } | { type: "open"; target: ViewTarget }) => window.parent.postMessage(message, "*");
+const tell = (message: { type: "audio"; active: boolean; muted: boolean } | { type: "booted" } | { type: "ready" } | { type: "error"; message: string } | { type: "select"; target?: ViewTarget } | { type: "open"; target: ViewTarget }) => window.parent.postMessage(message, "*");
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 400);
 
 function each<T>(set: Set<(v: T) => void>, v: T): void {
@@ -79,12 +82,14 @@ window.addEventListener("message", (e: MessageEvent<In>) => {
 	const m = e.data;
 	if (m?.type === "load" && !started) {
 		started = true;
+		if (m.audio === true) mute = frameAudio(tell);
 		state = m.state;
 		void start(String(m.code));
 	} else if (m?.type === "state") {
 		state = m.state;
 		each(onState, m.state);
-	} else if (m?.type === "happening") each(onHappening, m.happening);
+	} else if (m?.type === "mute" && typeof m.muted === "boolean") mute?.(m.muted);
+	else if (m?.type === "happening") each(onHappening, m.happening);
 });
 
 // The frame is up: the panel may hand it the view.

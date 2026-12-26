@@ -15,6 +15,8 @@ import { useEffect, useRef, useState } from "react";
 import { api, type BrowserState, media } from "./api.ts";
 import type { DesignSelection } from "../../src/design.ts";
 import { bridge } from "./bridge.ts";
+import { audioRoom, useSources } from "./playback.ts";
+import { Speaker } from "@/components/audio-controls";
 import { store, type Tab, useModel } from "./model.ts";
 import { errText, macKeys } from "./text.ts";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -76,6 +78,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	/** The browser is the app's own, and this bridge lays its page over the panel: the page itself is there, not pictures. */
 	const inApp = tab.kind !== "peer-chat" && state?.open && state.room && bridge?.browserShow && !noPage && !inspecting ? state.room : undefined;
 	const hosted = Boolean(state?.room);
+	const sources = useSources(!host && tab.kind === "chat" && state?.room === tab.key ? audioRoom(store.service, tab.key) : undefined);
 
 	const front = state?.tabs[state.current];
 	const tabList = useTabStrip(state?.current, true);
@@ -392,11 +395,13 @@ export function BrowserView({ tab }: { tab: Tab }) {
 								<TabsList ref={tabList} variant="line">
 									{state.tabs.map((t, i) => {
 										const title = t.title || (t.url === "about:blank" ? "New tab" : t.url);
+										const audio = sources.filter((s) => s.browserIndex === i);
 										return (
-											<div key={i} className="group/tab flex h-full min-w-15 flex-initial basis-44 items-center" title={t.url}>
+											<div key={i} className={cn("group/tab flex h-full flex-initial basis-44 items-center", audio.length ? "min-w-21" : "min-w-15")} title={t.url}>
 												<TabsTrigger value={i} className="min-w-0 justify-start">
 													<span className="min-w-0 flex-1 truncate text-left">{title}</span>
 												</TabsTrigger>
+												<Speaker sources={audio} name={title} />
 												<Button
 													variant="ghost"
 													size="icon-xs"

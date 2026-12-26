@@ -301,6 +301,12 @@ below the input before sending. Closing an unsent draft leaves no empty session 
   `ogg`, `flac`, up to 100 MB) renders an inline player with frequency bars (omitted over 10 min);
   the first newly arrived clip in the active conversation auto-plays once. Remote media URLs never
   auto-fetch—click `Load picture/video/audio · https://…` to fetch through the daemon's SSRF guard.
+- **Audio sources (desktop)**: Click the speaker on a sidebar conversation to mute or unmute its
+  listed sources without opening it. Click a speaker on a Browser tab or below the conversation
+  header to change just that source. The title-bar speaker lists embedded browser tabs, inline
+  media, file previews, Design frames and the View panel, even with the sidebar hidden. A crossed-out
+  speaker means muted. Muting does not pause playback. External browsers and Read Aloud use their
+  own controls.
 - **Full-viewport image lightbox**: Clicking any inline image or Mermaid diagram opens a
   full-viewport lightbox:
   - **Pan & zoom**: Drag/scroll/pinch or `+`/`-`/`0`.

@@ -31,6 +31,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import type { GrammarState } from "shiki/core";
 import { CLEAN } from "./markdown-clean.ts";
+import { useMediaPlayback } from "./playback.ts";
 export { CLEAN };
 import { Block, type BlockProps, Streamdown, useIsCodeFenceIncomplete, type Components, type ControlsConfig, type ExtraProps } from "streamdown";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
@@ -316,11 +317,12 @@ export function ImageLightbox({ src, alt = "", ariaLabel, draggable }: { src: st
  * shows a retry card instead of Android WebView's broken poster and reloads automatically when
  * the daemon connection returns.
  */
-export function Video({ src, className = MEDIA.video, preload = "metadata", onContextMenu }: { src: string; className?: string; preload?: "none" | "metadata" | "auto"; onContextMenu?: React.MouseEventHandler<HTMLElement> }) {
+export function Video({ src, label = "Inline video", className = MEDIA.video, preload = "metadata", onContextMenu }: { src: string; label?: string; className?: string; preload?: "none" | "metadata" | "auto"; onContextMenu?: React.MouseEventHandler<HTMLElement> }) {
 	const [failed, setFailed] = useState(false);
 	const [attempt, setAttempt] = useState(0);
 	const [prevSrc, setPrevSrc] = useState(src);
 	const ref = useRef<HTMLVideoElement>(null);
+	useMediaPlayback(ref, label, src, attempt, failed);
 	if (src !== prevSrc) {
 		setPrevSrc(src);
 		setFailed(false);
@@ -408,7 +410,7 @@ export function SharedMedia({ src, kind, alt = "", ariaLabel }: { src: string; k
 	if (resolved === "video") {
 		return (
 			<div className={MEDIA.box.video}>
-				<Video className={MEDIA.video} src={src} onContextMenu={onMediaContextMenu("video", src)} />
+				<Video label={alt ? `Inline video · ${alt}` : undefined} className={MEDIA.video} src={src} onContextMenu={onMediaContextMenu("video", src)} />
 			</div>
 		);
 	}
@@ -426,12 +428,12 @@ export function SharedMedia({ src, kind, alt = "", ariaLabel }: { src: string; k
 	);
 }
 
-function Player({ kind, src, alt, sound }: { kind: "image" | "video" | "audio"; src: string; alt: string; sound?: { id?: string; name: string; bytes: () => Promise<ArrayBuffer>; auto?: Heard } }) {
+function Player({ kind, src, alt, sound, file }: { kind: "image" | "video" | "audio"; src: string; alt: string; file?: string; sound?: { id?: string; name: string; bytes: () => Promise<ArrayBuffer>; auto?: Heard } }) {
 	// A sound says its name in its own line.
 	if (kind === "audio") return <span className={cn("my-2.5", MEDIA.box.audio)}><Sound src={src} name={alt || sound?.name || "sound"} id={sound?.id} bytes={sound?.bytes} auto={sound?.auto} onContextMenu={onMediaContextMenu("audio", src)} /></span>;
 	return (
 		<span className={cn("my-2.5", MEDIA.box[kind])}>
-			{kind === "image" ? <ImageLightbox src={src} alt={alt} draggable={false} /> : <Video className={MEDIA.video} src={src} onContextMenu={onMediaContextMenu("video", src)} />}
+			{kind === "image" ? <ImageLightbox src={src} alt={alt} draggable={false} /> : <Video label={`Inline video · ${alt || file || sound?.name || "video"}`} className={MEDIA.video} src={src} onContextMenu={onMediaContextMenu("video", src)} />}
 			{alt ? <span className={MEDIA.cap}>{alt}</span> : null}
 		</span>
 	);
@@ -517,7 +519,7 @@ function Picture({ src, alt, node }: React.ComponentProps<"img"> & ExtraProps) {
 		}
 		// Where in the answer it stands tells two sounds of one answer apart.
 		const sound = kind === "audio" ? { id: where.id && `${where.id}:${node?.position?.start.offset ?? file}`, name: baseName(file), bytes: async () => (await api.workspaceSound(where.agent, file, where.session)).buffer, auto: where.arrived } : undefined;
-		if (kind) return <Player kind={kind} src={media.workspace(where.agent, file, where.session)} alt={words} sound={sound} />;
+		if (kind) return <Player kind={kind} src={media.workspace(where.agent, file, where.session)} alt={words} file={baseName(file)} sound={sound} />;
 	}
 	return <>{words || url}</>;
 }

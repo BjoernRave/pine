@@ -1,6 +1,5 @@
 // A sound in a conversation: one line with play and pause, a row of bars, its name and how long
-// it runs. It behaves as the sound line of the terminal UI does (src/tui/picture.ts): one sound
-// plays at a time, a pause holds it where it is, at the end it is back at the start, and the bars
+// it runs. A pause holds it where it is, at the end it is back at the start, and the bars
 // show its levels at the place being heard.
 //
 // The bars are worked out in the page, from bytes the daemon serves: Chromium decodes them (into
@@ -9,8 +8,9 @@
 //
 // The sound that plays is held here and not by the line that shows it: it goes on when its line
 // leaves the screen (another conversation is opened) and the line finds it again when it is back.
-import { MusicIcon, PauseIcon, PlayIcon } from "lucide-react";
-import { type MouseEventHandler, useEffect, useId, useReducer, useState } from "react";
+import { MusicIcon, PauseIcon, PlayIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
+import { type MouseEventHandler, useContext, useEffect, useId, useReducer, useState } from "react";
+import { AudioRoom, watchMedia } from "../playback.ts";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -30,12 +30,19 @@ export interface Heard {
 
 interface Sounding {
 	id: string;
+	room?: string;
 	audio: HTMLAudioElement;
+	dispose: () => void;
 	/** Undefined: not measured yet. Null: there are none to be had. */
 	levels?: Levels | null;
 }
 
-let sounding: Sounding | undefined;
+const sounds = new Map<string, Sounding>();
+
+/** A background clip survives a tab switch, but not a closed tab or a change of environment. */
+export function stopBackgroundSounds(keep?: ReadonlySet<string>) {
+	for (const sound of sounds.values()) if (sound.room && !keep?.has(sound.room)) stop(sound);
+}
 const lines = new Set<() => void>();
 const changed = () => lines.forEach((line) => line());
 
@@ -59,10 +66,10 @@ async function measure(bytes: ArrayBuffer): Promise<Levels | null> {
 }
 
 /** Back to the start, as at its end. */
-function stop(): void {
-	const was = sounding;
-	if (!was) return;
-	sounding = undefined;
+function stop(was: Sounding): void {
+	if (sounds.get(was.id) !== was) return;
+	sounds.delete(was.id);
+	was.dispose();
 	was.audio.onended = was.audio.onerror = null;
 	was.audio.pause();
 	try {
@@ -73,30 +80,33 @@ function stop(): void {
 	changed();
 }
 
-/** Play, or go on after a pause. One sound at a time: another one that is playing stops. */
-function play(id: string, audio: HTMLAudioElement, bytes?: () => Promise<ArrayBuffer>): void {
-	if (sounding && sounding.audio !== audio) stop();
-	if (!sounding) {
-		const now: Sounding = { id, audio };
-		sounding = now;
-		const over = () => sounding === now && stop();
+/** The desktop mixer keeps clips independent. Other clients still play one sound at a time. */
+function play(id: string, audio: HTMLAudioElement, room: string | undefined, name: string, bytes?: () => Promise<ArrayBuffer>): void {
+	for (const was of sounds.values()) if ((was.id === id || (!room && !was.room)) && was.audio !== audio) stop(was);
+	if (!sounds.has(id)) {
+		const now: Sounding = { id, room, audio, dispose: watchMedia(room, `Inline audio · ${name}`, audio) };
+		sounds.set(id, now);
+		const over = () => stop(now);
 		audio.onended = over;
 		audio.onerror = over;
 		// Not before it is known how long it runs: a sound that is too long is not even fetched for its bars.
 		const bars = () => {
-			if (sounding !== now) return;
+			if (sounds.get(id) !== now) return;
 			void (bytes && audio.duration <= LONGEST ? bytes().then(measure) : Promise.resolve(null))
 				.catch(() => null)
 				.then((levels) => {
 					now.levels = levels;
-					if (sounding === now) changed();
+					if (sounds.get(id) === now) changed();
 				});
 		};
 		if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) bars();
 		else audio.addEventListener("loadedmetadata", bars, { once: true });
 	}
 	// A file that cannot be played says so itself (`error`, above).
-	void audio.play().catch(() => {});
+	void audio.play().catch(() => {
+		const current = sounds.get(id);
+		if (current?.audio === audio && audio.paused && !audio.currentTime) stop(current);
+	});
 	changed();
 }
 
@@ -140,15 +150,16 @@ function SoundSkeleton({ className }: { className?: string }) {
 
 function SoundLine({ src, name, id, bytes, auto, className, onContextMenu }: SoundProps) {
 	const own = useId();
-	const key = id ?? own;
+	const room = useContext(AudioRoom);
+	const key = JSON.stringify([room, id ?? own, src]);
 	const [, redraw] = useReducer((n: number) => n + 1, 0);
 	const [audio, setAudio] = useState<HTMLAudioElement>();
 
 	useEffect(() => {
 		// The sound that plays under this name is this line's: it was off screen. Any other line
 		// has an element of its own, which fetches only the start of the file: how long it runs.
-		const mine = sounding?.id === key ? sounding.audio : Object.assign(new Audio(), { preload: "metadata", src });
-		const events = ["loadedmetadata", "durationchange", "play", "playing", "pause", "timeupdate", "seeked", "error"];
+		const mine = sounds.get(key)?.audio ?? Object.assign(new Audio(), { preload: "metadata", src });
+		const events = ["loadedmetadata", "durationchange", "play", "playing", "pause", "timeupdate", "seeked", "volumechange", "error"];
 		for (const event of events) mine.addEventListener(event, redraw);
 		lines.add(redraw);
 		setAudio(mine);
@@ -156,22 +167,24 @@ function SoundLine({ src, name, id, bytes, auto, className, onContextMenu }: Sou
 			for (const event of events) mine.removeEventListener(event, redraw);
 			lines.delete(redraw);
 			// An address of the page's own (a blob) dies with the line that made it, and its sound with it.
-			if (sounding?.audio === mine && src.startsWith("blob:")) stop();
-			if (sounding?.audio !== mine) {
+			const current = sounds.get(key);
+			if (current?.audio === mine && (src.startsWith("blob:") || (room && mine.paused))) stop(current);
+			if (sounds.get(key)?.audio !== mine) {
 				mine.removeAttribute("src");
 				mine.load();
 			}
 		};
-	}, [key, src]);
+	}, [key, src, room]);
 
-	const now = audio && sounding?.audio === audio ? sounding : undefined;
+	const current = sounds.get(key);
+	const now = audio && current?.audio === audio ? current : undefined;
 	const state = !now || !audio ? "idle" : audio.paused ? "paused" : "playing";
 
 	useEffect(() => {
 		if (!audio || !auto || auto.heard) return;
 		auto.heard = true;
-		play(key, audio, bytes);
-	}, [audio, auto]);
+		play(key, audio, room, name, bytes);
+	}, [key, audio, auto, room, name, bytes]);
 
 	useEffect(() => {
 		if (state !== "playing") return;
@@ -188,9 +201,14 @@ function SoundLine({ src, name, id, bytes, auto, className, onContextMenu }: Sou
 
 	return (
 		<span data-slot="sound" data-sound={state} data-at={Math.floor(at)} data-length={total ? Math.round(total) : undefined} onContextMenu={onContextMenu} className={cn("inline-flex max-w-full items-center gap-2.5 align-middle text-sm", className)}>
-			<Button variant="outline" size="icon-sm" className="shrink-0" disabled={!audio || failed} data-action={state === "playing" ? "pause" : "play"} aria-label={`${state === "playing" ? "Pause" : "Play"} ${name}`} onClick={() => audio && (state === "playing" ? audio.pause() : play(key, audio, bytes))}>
+			<Button variant="outline" size="icon-sm" className="shrink-0" disabled={!audio || failed} data-action={state === "playing" ? "pause" : "play"} aria-label={`${state === "playing" ? "Pause" : "Play"} ${name}`} onClick={() => audio && (state === "playing" ? audio.pause() : play(key, audio, room, name, bytes))}>
 				{state === "playing" ? <PauseIcon /> : <PlayIcon />}
 			</Button>
+			{audio && room && (now || audio.muted) ? (
+				<Button variant="ghost" size="icon-xs" aria-label={`${audio.muted ? "Unmute" : "Mute"} ${name}`} onClick={() => { audio.muted = !audio.muted; }}>
+					{audio.muted ? <VolumeXIcon /> : <Volume2Icon />}
+				</Button>
+			) : null}
 			{bars ? <SoundBars bars={bars} idle={state === "idle"} /> : null}
 			<span className="flex min-w-0 items-center gap-1.5 text-muted-foreground" title={failed ? "The file is missing, or it is in a format that cannot be played here." : undefined}>
 				<MusicIcon className="size-3.5 shrink-0" aria-hidden />
