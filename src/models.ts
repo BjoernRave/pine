@@ -767,12 +767,13 @@ export function addModelServer(home: string, server: NewServer): string[] {
 	return entry.models.map((m) => `${server.name}/${m.id}`);
 }
 
-/** Who has a model set that `of` says yes to: agents, the default, the judge of goals, the check of a swarm's answer, a route's model call. */
+/** Who has a model set that `of` says yes to: agents, defaults, automatic titles, goal and swarm checks, route calls. */
 function modelUsers(cfg: PineConfig, of: (ref: string) => boolean): string[] {
 	const is = (ref: string | undefined) => typeof ref === "string" && of(ref);
 	return [
 		...Object.values(cfg.agents).filter((a) => is(a.model)).map((a) => `agent ${a.id}`),
 		...(is(cfg.defaults.model) ? [`the default model (${Object.values(cfg.agents).filter((a) => !a.model).map((a) => a.id).join(", ") || "no agent right now"})`] : []),
+		...(is(cfg.defaults.titleModel) ? ["automatic conversation titles (defaults.titleModel)"] : []),
 		...(is(cfg.defaults.judge) ? ["the judge of goals (defaults.judge)"] : []),
 		...(is(cfg.defaults.checker) ? ["the check of a swarm's answer (defaults.checker)"] : []),
 		...cfg.routes.filter((r) => is(r.call?.model)).map((r) => `the route ${r.name}`),

@@ -9,7 +9,7 @@ import path from "node:path";
 import { askProblem, type AskQuestions } from "./ask.ts";
 import { whereIs } from "./decisions.ts";
 import { removeTrashAgent, renameTrashAgent } from "./cleanup.ts";
-import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, CLEANUP_KEYS, cleanupOf, DEFAULT_MODE, RUN_LIMITS, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
+import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, CLEANUP_KEYS, cleanupOf, DEFAULT_MODE, RUN_LIMITS, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, titleModelRef, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
 import { renameEnv, secretName, unsetEnv } from "./env-file.ts";
 import { introducedKey } from "./hatch.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
@@ -1395,6 +1395,18 @@ export const SETTINGS: Record<string, Setting> = {
 
 const kindText = (k: Setting["kind"]) => (k === "model" ? "a model, as provider/model" : k === "theme" ? "the name of a theme in the themes folder" : k === "view" ? "the name of a view in the views folder, or off" : k === "boolean" ? "true or false" : k === "duration" ? "a time such as 90s or 5m" : k === "providers" ? 'comma-separated provider ids (for example openrouter), or "none"' : "one" in k ? k.one.join(", ") : `a number from ${k.from} to ${k.to}`);
 
+/** Sending future prompts to a second provider is an owner decision, never an agent tool (even in bypass). */
+export const OWNER_SETTINGS: Record<string, Setting> = {
+	...SETTINGS,
+	"defaults.titleModel": {
+		title: "Automatic conversation titles",
+		about: "For all agents, sends up to 1,000 characters of your first message in new chats to this model, even on another provider. Extra charges may apply.",
+		kind: "model",
+		now: (c) => c.defaults.titleModel ?? "none",
+		live: true,
+	},
+};
+
 /** The settings as a list for the agent: name, what is in force, what it is. */
 export function settingsText(cfg: PineConfig): string {
 	return Object.entries(SETTINGS)
@@ -1403,8 +1415,9 @@ export function settingsText(cfg: PineConfig): string {
 }
 
 /** Check a value for a setting. "default" (or nothing) means: take the entry out, so that pine's default holds. */
-export function checkSetting(cfg: PineConfig, key: string, given: unknown, models: string[]): { key: string; setting: Setting; value: unknown; text: string; wider?: string } {
-	const setting = Object.hasOwn(SETTINGS, key) ? SETTINGS[key] : undefined;
+export function checkSetting(cfg: PineConfig, key: string, given: unknown, models: string[], owner = false): { key: string; setting: Setting; value: unknown; text: string; wider?: string } {
+	const settings = owner ? OWNER_SETTINGS : SETTINGS;
+	const setting = Object.hasOwn(settings, key) ? settings[key] : undefined;
 	if (!setting) throw new Error(`there is no setting "${key}" that you can change. The settings tool lists them: ${Object.keys(SETTINGS).join(", ")}. What an agent has (sources, MCP servers, skills, schedules) and the agents themselves are changed with their own tools.`);
 	const raw = typeof given === "string" ? given.trim() : given;
 	if (raw === undefined || raw === null || raw === "" || raw === "default") {
@@ -1416,6 +1429,7 @@ export function checkSetting(cfg: PineConfig, key: string, given: unknown, model
 	const k = setting.kind;
 	let value: unknown;
 	if (k === "model") {
+		if (key === "defaults.titleModel" && !titleModelRef(raw)) throw new Error("Choose a chat model for titles, not an ACP program");
 		if (!models.includes(String(raw))) throw new Error(`there is no model "${raw}". Models: ${models.slice(0, 40).join(", ")}`);
 		value = String(raw);
 	} else if (k === "theme") {

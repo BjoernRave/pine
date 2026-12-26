@@ -76,6 +76,7 @@ import { type BrowserState, BrowserViews, keptAddress, VISITED } from "./browser
 import { type ComputerState, ComputerViews } from "./computer-view.ts";
 import { chromeConnected, chromeFile } from "./chrome.ts";
 import { Goals } from "./goals.ts";
+import { readTitle, titleCandidate, titleContext, titleModelAllowed } from "./titles.ts";
 import { Swarms } from "./swarm.ts";
 import { BtwManager, type BtwLiveActivity, type BtwMessage, type BtwSnapshot } from "./btw.ts";
 import { INTRODUCE, introducedKey, ONBOARDED_KEY } from "./hatch.ts";
@@ -1099,6 +1100,7 @@ export class AgentManager {
 	private taints = new Map<number, string>();
 	private readonly shutdown = new AbortController();
 	readonly shutdownSignal = this.shutdown.signal;
+	private titleCalls = new AbortController();
 	private get stopping(): boolean {
 		return this.shutdownSignal.aborted;
 	}
@@ -5233,6 +5235,55 @@ export class AgentManager {
 		return had === undefined || had === text ? plain : sessionKey(hashedKey(`${prefix}${text}`));
 	}
 
+	/** Only the owner prompt endpoint starts this, after enqueueing the actual turn. The first
+	 * prompt remains the instant fallback; neither an error nor a late result can rename a session. */
+	async generateTitle(task: Task, typed: string): Promise<void> {
+		const ref = this.cfg.defaults.titleModel;
+		if (!ref || !titleCandidate(task)) return;
+		const { agent, session, id } = task;
+		const signal = AbortSignal.any([this.shutdownSignal, this.titleCalls.signal, AbortSignal.timeout(20_000)]);
+		const current = () => !signal.aborted && this.cfg.defaults.titleModel === ref && this.cfg.agents[agent]
+			&& this.tasks.isTitleTarget(agent, session, id) && !this.nameOf(agent, session)
+			&& !this.branchOf(agent, session) && !this.shares?.hasGrants(agent, session);
+		let slot: Slot | undefined;
+		try {
+			if (!current() || !typed.trim()) return;
+			await this.ensureModelsFresh();
+			if (!current()) return;
+			const runtime = this.models;
+			const provider = ref.slice(0, ref.indexOf("/"));
+			if (this.cfg.providers.hidden.includes(provider) || !runtime.hasConfiguredAuth(provider)) return;
+			const model = (await runtime.getAvailable(provider, { signal })).find((m) => titleModelAllowed(ref, m));
+			if (!model) return;
+			// Acquire only after the queued owner turn has had first choice, even on a one-slot server.
+			slot = await this.limiterOf(ref).acquire(-1, signal);
+			if (!current() || !task.started || runtime !== this.models) return;
+			const place = await this.callSlot(model, `${agent}:~title-${id}`, signal);
+			try {
+				if (!current() || runtime !== this.models) return;
+				const context = titleContext(this.bus.redact ? this.bus.redact(typed) : typed, task.created);
+				if (!context) return;
+				const result = await runtime.completeSimple(model, context, {
+					signal, maxTokens: 96, maxRetries: 0, cacheRetention: "none",
+					onPayload: (payload) => place.slot === undefined ? undefined : { ...(payload as object), id_slot: place.slot },
+				});
+				const title = readTitle(result);
+				if (!title || !current()) return;
+				const safe = this.bus.redact ? this.bus.redact(title) : title;
+				if (!this.tasks.setGeneratedTitle(id, safe)) return;
+				// finish() writes the running task's metadata back when the main answer arrives.
+				task.meta.generatedTitle = safe;
+				this.conversationChanged("title", agent, session);
+			} finally {
+				place.done();
+			}
+		} catch {
+			// Keep the first-prompt topic. Provider errors can contain the message itself.
+		} finally {
+			slot?.release();
+		}
+	}
+
 	/** The name a conversation was given, where it differs from its key. */
 	nameOf(agentId: string, session: string): string | undefined {
 		const name = this.kv.get<string>(`name:${agentId}:${sessionKey(session.replace(/~u$/, ""))}`);
@@ -5464,7 +5515,7 @@ export class AgentManager {
 	 * works now, a UI asks. Nothing is kept of it: what is kept is the list of tabs, which a UI
 	 * that starts later opens.
 	 */
-	conversationChanged(change: "open" | "close" | "rename" | "remove" | "pin" | "zone" | "folder" | "model" | "thinking" | "mode" | "taint" | "nudge", agentId: string, session: string, to?: string): void {
+	conversationChanged(change: "open" | "close" | "rename" | "title" | "remove" | "pin" | "zone" | "folder" | "model" | "thinking" | "mode" | "taint" | "nudge", agentId: string, session: string, to?: string): void {
 		this.bus.publish("pine/conversation", { change, agent: agentId, session, ...(to ? { to } : {}) }, { persist: false, source: "pine" });
 	}
 
@@ -5474,6 +5525,10 @@ export class AgentManager {
 	 * the window. It names the setting and nothing else; a UI asks for the rest.
 	 */
 	settingChanged(key: string): void {
+		if (key === "defaults.titleModel") {
+			this.titleCalls.abort();
+			this.titleCalls = new AbortController();
+		}
 		this.limiter.setMax(this.cfg.limits.maxConcurrentRuns);
 		this.bus.publish("pine/settings", { key }, { persist: false, source: "pine" });
 		if (key === "providers.hidden") this.bus.publish("pine/models", {}, { persist: false, source: "pine" });

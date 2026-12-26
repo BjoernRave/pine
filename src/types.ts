@@ -103,6 +103,8 @@ export interface TaskMeta {
 	 * and of a note of pine's (`notify`), what it reports without its instructions to the agent.
 	 */
 	body?: string;
+	/** Optional topic on the first owner prompt only; never an explicit conversation name. */
+	generatedTitle?: string;
 	images?: ImageRef[];
 	attachments?: AttachmentRef[];
 	/** Deliver the result to this agent session as a new message when the task ends. `untold`: its asker was not told yet (set at the start, cleared when told; one that ended while pine stopped is told after the next start). */

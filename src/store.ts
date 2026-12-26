@@ -440,6 +440,7 @@ export interface KeptQuestion extends Omit<AskedQuestion, "when"> {
 }
 
 function sessionTopic(prompt: string, meta: Task["meta"] | undefined): string | undefined {
+	if (meta?.generatedTitle) return meta.generatedTitle;
 	const body = meta?.body;
 	return promptTopic(typeof body === "string" && (!meta?.quotes?.length || body.trim()) ? body : prompt);
 }
@@ -591,6 +592,17 @@ export class TaskStore {
 			const topic = r.prompt == null ? undefined : sessionTopic(r.prompt, parse(r.meta));
 			return { session: r.session, tasks: r.tasks, last: r.last, ...(r.reply ? { lastReply: r.reply } : {}), ...(topic ? { topic } : {}) };
 		});
+	}
+
+	/** Compare the original task id, not just the key: a deleted conversation can be opened anew. */
+	isTitleTarget(agent: string, session: string, id: number): boolean {
+		const first = this.db.prepare("SELECT id, status FROM tasks WHERE agent = ? AND session = ? ORDER BY id LIMIT 1").get(agent, session);
+		return first?.id === id && first.status !== "cancelled" && first.status !== "failed";
+	}
+
+	/** Keep the generated topic with the prompt so it follows undo, reset and deletion automatically. */
+	setGeneratedTitle(id: number, title: string): boolean {
+		return !!this.db.prepare("UPDATE tasks SET meta = json_set(meta, '$.generatedTitle', ?) WHERE id = ? AND status IN ('running', 'done') AND json_extract(meta, '$.generatedTitle') IS NULL").run(title, id).changes;
 	}
 
 	/** First owner prompt topic for a single session (indexed lookup). */
