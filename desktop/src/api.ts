@@ -602,6 +602,7 @@ export interface McpServer {
 	name: string;
 	scope: string;
 	session?: string;
+	project?: string;
 	agents: string[];
 	target: string;
 	remote: boolean;

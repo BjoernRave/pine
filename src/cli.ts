@@ -148,9 +148,9 @@ Agent Client Protocol (another vendor's agent program as the model, signed in wi
 
 MCP servers
   pine mcp list                   configured servers, who gets them, and whether they connect
-  pine mcp add <name> <https-url> [--agent id] [--description text] [--taints] [--approve always|tainted]
+  pine mcp add <name> <https-url> [--agent id] [--project folder] [--description text] [--taints] [--approve always|tainted]
        [--exposure direct|codemode|deferred|hidden] [--timeout seconds]
-  pine mcp add <name> [--agent id] -- <command> [args...]
+  pine mcp add <name> [--agent id] [--project folder] -- <command> [args...]
   pine mcp approve <name> <never|tainted|always> [--allow-tools t1,t2|none] [--agent id]
   pine mcp remove <name> [--agent id]
   pine mcp login <name>           sign in to a remote server through the browser (OAuth)
@@ -385,6 +385,7 @@ async function mcpCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => 
 	const agent = typeof flags.agent === "string" ? flags.agent : undefined;
 	// A running daemon applies the change at once; without one the files are edited and it applies at the next start.
 	const live = async (body: unknown): Promise<boolean> => {
+		if (!cfg.http) return false;
 		try {
 			const api = client(cfg);
 			if (!(await reachable(`${api.base}/health`, 5000))) return false;
@@ -400,14 +401,20 @@ async function mcpCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => 
 			const servers = listServers(cfg);
 			if (!servers.length) return out("no MCP servers configured");
 			const states = flags.offline ? {} : await serverStates(cfg);
-			for (const s of servers) out(`${s.name.padEnd(14)} ${(s.enabled ? (states[s.name] ?? (s.remote ? "?" : "local")) : "disabled").padEnd(16)} ${s.scope === "global" ? `all: ${s.agents.join(", ") || "nobody"}` : s.session ? `only the conversation ${s.session} of ${s.scope}` : `only ${s.scope}`}\n${" ".repeat(15)}${s.target}${s.taints ? "  [outside content]" : ""}${s.approve !== "never" ? `  [approval: ${s.approve}]` : ""}${s.allowTools?.length ? `  [allow: ${s.allowTools.join(", ")}]` : ""}`);
+			for (const s of servers) out(`${s.name.padEnd(14)} ${(s.enabled ? (s.project ? "project" : states[s.name] ?? (s.remote ? "?" : "local")) : "disabled").padEnd(16)} ${s.scope === "global" ? `all: ${s.agents.join(", ") || "nobody"}` : s.session ? `only the conversation ${s.session} of ${s.scope}` : `only ${s.scope}`}${s.project ? ` in ${s.project} and subfolders` : ""}\n${" ".repeat(15)}${s.target}${s.taints ? "  [outside content]" : ""}${s.approve !== "never" ? `  [approval: ${s.approve}]` : ""}${s.allowTools?.length ? `  [allow: ${s.allowTools.join(", ")}]` : ""}`);
 			return;
 		}
 		case "add": {
 			const name = rest[0];
 			const url = rest[1];
-			if (!name || (!url && !command.length)) throw new Error("usage: pine mcp add <name> <https-url> [--agent id] [--description text] [--taints] [--approve always|tainted] [--exposure direct|codemode|deferred|hidden] [--timeout seconds]\n       pine mcp add <name> [--agent id] -- <command> [args...]");
+			if (!name || (!url && !command.length)) throw new Error("usage: pine mcp add <name> <https-url> [--agent id] [--project folder] [--description text] [--taints] [--approve always|tainted] [--exposure direct|codemode|deferred|hidden] [--timeout seconds]\n       pine mcp add <name> [--agent id] [--project folder] -- <command> [args...]");
+			if (Object.keys(flags).some((k) => k.startsWith("project=") || k.startsWith("agent="))) throw new Error("Use --project folder and --agent id, without an equals sign");
+			if (flags.agent !== undefined && !agent) throw new Error("--agent takes an agent ID");
 			const server: any = url ? { url } : { command: command[0], args: command.slice(1) };
+			if (flags.project !== undefined) {
+				if (typeof flags.project !== "string" || !flags.project.trim()) throw new Error("--project takes a folder");
+				server.project = path.resolve(flags.project);
+			}
 			if (typeof flags.description === "string") server.description = flags.description;
 			if (flags.taints === true) server.taints = true;
 			if (flags.timeout !== undefined) {
@@ -417,7 +424,7 @@ async function mcpCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => 
 			if (typeof flags.approve === "string") server.approve = flags.approve;
 			if (typeof flags.exposure === "string") server.exposure = flags.exposure;
 			if (!(await live({ name, server, agent }))) addServer(cfg, name, server, agent);
-			out(`Added "${name}" ${agent ? `for agent ${agent}` : "for all agents"}.${url ? ` If it requires sign-in: pine mcp login ${name}` : ""}`);
+			out(`Added "${name}" ${agent ? `for agent ${agent}` : "for all agents"}${server.project ? ` in ${server.project} and subfolders` : ""}.${url ? ` If it requires sign-in: pine mcp login ${name}` : ""}`);
 			return;
 		}
 		case "approve": {

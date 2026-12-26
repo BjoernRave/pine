@@ -3024,16 +3024,16 @@ function words(line: string): string[] {
 
 /** The content of a stock Dialog: an MCP server, remote by its address or a program on this computer. */
 function NewMcpServer({ agent, made }: { agent?: string; made: () => void }) {
-	const [f, setF] = useState({ name: "", kind: "remote" as "remote" | "local", target: "", agent: agent ?? "", description: "", taints: false });
+	const [f, setF] = useState({ name: "", kind: "remote" as "remote" | "local", target: "", agent: agent ?? "", project: "", limited: false, description: "", taints: false });
 	const s = useModel(store);
 	const field = useId();
 	const forItems = whom(s.agents);
 	const add = async () => {
 		const argv = words(f.target);
 		const server = f.kind === "remote" ? { url: f.target.trim() } : { command: argv[0], args: argv.slice(1) };
-		const done = await store.attempt(() => api.addMcp(f.name.trim(), { ...server, ...(f.description.trim() ? { description: f.description.trim() } : {}), ...(f.taints ? { taints: true } : {}) }, f.agent || undefined));
+		const done = await store.attempt(() => api.addMcp(f.name.trim(), { ...server, ...(f.limited ? { project: f.project.trim() } : {}), ...(f.description.trim() ? { description: f.description.trim() } : {}), ...(f.taints ? { taints: true } : {}) }, f.agent || undefined));
 		if (!done) return;
-		store.flash(`Added ${f.name} for ${f.agent || "all agents"}.${f.kind === "remote" ? " If the server needs a sign-in, press Sign in on that row." : ""}`, "good", 6000);
+		store.flash(`Added ${f.name} for ${f.agent || "all agents"}${f.limited ? ` in ${f.project.trim()} and subfolders` : ""}.${f.kind === "remote" ? " If the server needs a sign-in, press Sign in on that row." : ""}`, "good", 6000);
 		LISTS.touch();
 		made();
 	};
@@ -3063,6 +3063,20 @@ function NewMcpServer({ agent, made }: { agent?: string; made: () => void }) {
 							</Field>
 							{agent ? null : <ForField id={`${field}-for`} items={forItems} value={f.agent} onChange={(v) => setF({ ...f, agent: v })} />}
 						</FieldGroup>
+						<Field orientation="horizontal">
+							<FieldContent>
+								<FieldLabel htmlFor={`${field}-limited`}>Limit to a project</FieldLabel>
+								<FieldDescription>Connect only when a conversation opens this folder or a subfolder. Sub-agents working there can also use it.</FieldDescription>
+							</FieldContent>
+							<Switch id={`${field}-limited`} checked={f.limited} onCheckedChange={(limited) => setF({ ...f, limited })} />
+						</Field>
+						{f.limited ? (
+							<Field>
+								<FieldLabel htmlFor={`${field}-project`}>Project folder</FieldLabel>
+								<Input id={`${field}-project`} className="font-mono" placeholder="/Users/me/projects/app" value={f.project} onChange={(e) => setF({ ...f, project: e.target.value })} />
+								<FieldDescription>Enter the full path on the computer running Pine. Pine saves the folder that links point to.</FieldDescription>
+							</Field>
+						) : null}
 						<Field>
 							<FieldLabel htmlFor={`${field}-description`}>Description</FieldLabel>
 							<Input id={`${field}-description`} placeholder="Reads and writes my notes" value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
@@ -3080,7 +3094,7 @@ function NewMcpServer({ agent, made }: { agent?: string; made: () => void }) {
 			</ScrollArea>
 			<DialogFooter>
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-				<Button data-action="submit" data-create="" disabled={!f.name.trim() || !f.target.trim()} onClick={() => void add()}>Add server</Button>
+				<Button data-action="submit" data-create="" disabled={!f.name.trim() || !f.target.trim() || (f.limited && !f.project.trim())} onClick={() => void add()}>Add server</Button>
 			</DialogFooter>
 		</>
 	);
@@ -3120,7 +3134,7 @@ function McpList({ agent }: { agent?: string }) {
 				<>
 					<Listed load={servers} list={list} bars={agent ? 1 : 3} empty={<NoneYet agent={agent} icon={PlugIcon} title="No MCP servers for all agents">Add a tool server with its web address or command, or just ask an agent to set one up for you.</NoneYet>}>
 						{(x) => {
-							const state = !x.enabled ? "turned off" : (states.data?.[x.name] ?? (states.loading ? undefined : x.remote ? "unknown" : "local"));
+							const state = !x.enabled ? "turned off" : x.project ? "project only" : (states.data?.[x.name] ?? (states.loading ? undefined : x.remote ? "unknown" : "local"));
 							const of = x.scope === "global" ? undefined : x.scope;
 							const tone = state === undefined ? undefined : /connected|ok|local|authenticated/i.test(state) ? "good" : /needs|error|fail|unauth/i.test(state) ? "warn" : undefined;
 							return (
@@ -3136,7 +3150,7 @@ function McpList({ agent }: { agent?: string }) {
 											{x.taints ? <Badge variant="secondary">brings in outside content</Badge> : null}
 											{x.allowTools?.length ? <Badge variant="secondary">allow: {x.allowTools.join(", ")}</Badge> : null}
 										</>}
-									description={<span className="font-mono text-[13px]">{x.target}</span>}
+									description={<span className="font-mono text-[13px]">{x.target}{x.project ? <><br />{x.project} and subfolders</> : null}</span>}
 									actionsClassName={SELECT_ACTION_GRID}
 									actions={x.target.startsWith("bundled:") && !x.remote ? undefined : <>
 										{x.target.startsWith("bundled:") ? null : (

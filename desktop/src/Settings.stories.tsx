@@ -54,6 +54,7 @@ const agents: AgentInfo[] = [
 const globalMcp: McpServer[] = [
 	{ name: "browser", scope: "global", agents: ["main", "scout", "mail"], target: "bundled:browser", remote: false, taints: true, approve: "never", enabled: true },
 	{ name: "linear", scope: "global", agents: ["main"], target: "https://mcp.linear.app/mcp", remote: true, taints: false, approve: "never", enabled: true },
+	{ name: "issues", scope: "global", project: "/Users/example/projects/mobile/client", agents: ["main", "scout"], target: "https://issues.example.com/mcp", remote: true, taints: true, approve: "always", enabled: true },
 	{ name: "docs", scope: "global", agents: ["main", "scout"], target: "https://docs.example.com/mcp", remote: true, taints: true, approve: "tainted", enabled: true },
 	{ name: "archive", scope: "global", agents: ["main"], target: "https://archive.example.com/mcp", remote: true, taints: false, approve: "always", enabled: false },
 ];

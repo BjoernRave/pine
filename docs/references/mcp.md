@@ -24,6 +24,22 @@ From the shell ([commands.md](commands.md)):
 
 CLI changes apply immediately to a running daemon; manual JSON edits need `pine check` and a restart.
 
+### Limit a server to a project
+
+In **Settings → MCP servers → Add**, turn on **Limit to a project**, enter the full folder path on the Pine host, and review the command or URL before adding it. Choose one agent or all agents. Or use the shell:
+
+```sh
+pine mcp add issues https://issues.example.com/mcp --agent main --project /home/me/projects/app
+pine mcp list
+pine mcp remove issues --agent main
+```
+
+`--project` also works before `--` for a local command. Use a distinct server name for each project. To change the folder, remove the entry and add it again. Settings and `pine mcp list` show the saved path without starting the server to check its status.
+
+You can also open the project root and ask the agent to add a server **for this project** (`scope: "project"`). This applies only to that agent and requires your approval, including in Auto. In Bypass, use Settings or the CLI instead.
+
+Pine stores the resolved `project` path in its own server entry, never in the repository. It does not import server definitions from the folder. The server is available on the next turn in that folder or a descendant, including to sub-agents working there if `subagents.mcp` is enabled. A separate worktree outside that path, a link out of it, a conversation with no opened folder, and runs started by untrusted events do not qualify. Changing folders changes available tools, not chat history. Local project servers run under the agent’s shell restrictions; the folder filter does not grant file access or replace tool approvals.
+
 ### A page a sandboxed program opens
 
 Sandboxed servers and commands cannot launch your browser directly, so pine puts its own `open` / `xdg-open` shim first on `PATH` and in `BROWSER`. Valid `http`/`https` URLs (max 4,096 chars, no credentials, no whitespace or control chars; max 5/min per program) are forwarded to pine to open in your browser. Outside runs open nothing; sandboxed commands need `sandbox.network` to reach pine. In `auto`/`bypass` there is no sandbox and the OS `open` runs directly.

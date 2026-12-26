@@ -1591,7 +1591,7 @@ export interface TuiOptions {
 	/** MCP server administration that needs this machine: connection states and browser sign-in. */
 	mcp?: {
 		/** The configured servers. `states` also asks each one whether it connects, which takes a moment. */
-		list(states?: boolean): Promise<Array<{ name: string; scope: string; session?: string; agents: string[]; target: string; state?: string }>>;
+		list(states?: boolean): Promise<Array<{ name: string; scope: string; session?: string; project?: string; agents: string[]; target: string; state?: string }>>;
 		login(name: string, onOutput: (text: string) => void): Promise<number>;
 	};
 }
@@ -3669,7 +3669,7 @@ export class PineTui {
 					const [sub, given] = args.trim().split(/\s+/);
 					const table = (servers: Awaited<ReturnType<typeof mcp.list>>, checking: boolean) =>
 						servers.length
-							? servers.map((sv) => `${c.bold(sv.name.padEnd(14))} ${(/^connected/.test(sv.state ?? "") ? c.green : /sign-in/.test(sv.state ?? "") ? c.yellow : c.gray)((sv.state ?? (checking ? "checking…" : "")).padEnd(16))} ${c.gray(sv.scope === "global" ? `all agents: ${sv.agents.join(", ") || "nobody"}` : !sv.session ? `only ${sv.scope}` : sv.scope === t.agent && sv.session === t.session ? "only this conversation" : `only the conversation ${sv.session} of ${sv.scope}, not this one`)}\n${" ".repeat(15)}${c.gray(sv.target)}`).join("\n")
+							? servers.map((sv) => `${c.bold(sv.name.padEnd(14))} ${(/^connected/.test(sv.state ?? "") ? c.green : /sign-in/.test(sv.state ?? "") ? c.yellow : c.gray)((sv.project && sv.state !== "disabled" ? "project" : sv.state ?? (checking ? "checking…" : "")).padEnd(16))} ${c.gray(sv.scope === "global" ? `all agents: ${sv.agents.join(", ") || "nobody"}` : !sv.session ? `only ${sv.scope}` : sv.scope === t.agent && sv.session === t.session ? "only this conversation" : `only the conversation ${sv.session} of ${sv.scope}, not this one`)}\n${" ".repeat(15)}${c.gray(sv.target)}${sv.project ? ` · ${sv.project} and subfolders` : ""}`).join("\n")
 							: c.gray("no MCP servers configured");
 					if (!sub) {
 						// Show what is configured at once; whether each server connects arrives a moment later.
