@@ -12646,6 +12646,12 @@ export class AgentManager {
 		const designWsDir = designState?.workspace ? resolveWorkspaceDir(designRoot, designState.workspace) : undefined;
 		const designNote = designState ? formatDesignNote(designState, designWsDir) : undefined;
 		if (designNote) lines.push(designNote);
+		// Goal rounds have no app origin, even when the owner is watching them in the conversation.
+		const task = live.current?.task;
+		if (live.trust === "owner" && !live.leaf && !live.ephemeral && !live.unattended && task && !task.parent &&
+			((via === "app" && task.kind === "prompt") || this.goals.get(agent.id, live.key)?.task === task.id)) {
+			lines.push("During longer work, give a brief update in normal chat text between groups of tool calls when you have a useful result, a blocker, or a change of plan. Say what you found or changed and what you’re checking next. Continue working in the same turn. Skip routine steps, private reasoning and updates when only a final answer was requested.");
+		}
 		// Where the owner reads the answer decides what a code block is there: in the Pine app a shell block runs with a press.
 		if (via === "app") lines.push("Your owner is in the Pine app. To suggest a command for them to run, write a code block marked bash: the app shows a Run button in their terminal in this folder; do not run it yourself or write a helper script. Pine reports the result (and once at ~10s if still running). For a series of commands one after another, give only the next one with a one-line note.");
 		if (live.folder) lines.push(`Your owner opened the folder ${live.folder} for this conversation. Your shell and file tools start there, and you may read and change what is in it without asking. Your own workspace (${agent.workspace}) is still yours, for notes that should outlive this conversation.`);

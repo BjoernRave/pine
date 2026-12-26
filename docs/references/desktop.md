@@ -227,8 +227,10 @@ filters persist per window separately for All agents and each single agent):
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
 - **Message actions**: Hover/focus messages for timestamp, **Read aloud** (one-shot playback of that
   message), **Go back to before this message** (undoes to draft; `⇧⌘Z` undoes last message),
-  **Branch from here** (or into a worktree), and **Copy**. Tool calls collapse per turn
-  (`ui.toolCalls`: `compact`, `standard`, `extended`); `↳ … ↗` opens sub-agent/delegated work.
+  **Branch from here** (or into a worktree), and **Copy**. `↳ … ↗` opens sub-agent/delegated work.
+- **Progress updates**: During longer tasks, the agent can report findings and next steps in chat.
+  In `standard` and `extended` mode, these messages stay visible between independently collapsible
+  groups of tool calls. Set `ui.toolCalls` to `compact` to fold them into the tool summary instead.
 - **Inline compaction summaries**: Compaction boundaries show live progress while shortening, then
   collapse to **Conversation summarised** with before/after token counts; click to load and render
   the Markdown summary inline.
