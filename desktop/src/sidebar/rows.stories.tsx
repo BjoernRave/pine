@@ -5,6 +5,8 @@ import type { AgentInfo, Conversation } from "../api.ts";
 import { type Entry, freshLensViews } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
 import { EntryRows } from "./rows.tsx";
+import { AudioMenu, ConversationAudio } from "@/components/audio-controls";
+import { audioRoom, AudioRoom, playback } from "../playback.ts";
 
 // Conversation rows as a lens lists them: what each calls for or is (status, star, branch, conversation), its title on
 // one line, and at the end how long ago it was used and its agent's avatar, flush with the right edge.
@@ -88,6 +90,30 @@ export const WithAgents: Story = {
 			}
 		}
 	},
+};
+
+/** Silent fixtures: two independent sources in one conversation and a muted preview in another. */
+export const BackgroundAudio: Story = {
+	beforeEach: () => {
+		function fixture(key: string, label: string, muted: boolean) {
+			const player = playback(audioRoom(store.service, key), label, (value) => player.update(true, value));
+			player.update(true, muted);
+			return player.close;
+		}
+		const remove = [
+			fixture("scout:just asked", "Browser tab 2 · Radio", false),
+			fixture("scout:just asked", "Inline audio · demo.wav", true),
+			fixture("books:vat 2026", "File preview · intro.mp4", true),
+		];
+		return () => remove.forEach((close) => close());
+	},
+	render: () => (
+		<div className="flex w-80 max-w-full flex-col gap-2">
+			<div className="flex justify-end"><AudioMenu /></div>
+			<Rows width={320} />
+			<AudioRoom value={audioRoom(store.service, "scout:just asked")}><ConversationAudio /></AudioRoom>
+		</div>
+	),
 };
 
 /** One agent in scope: the rows do not repeat it, and the times stand flush with the right edge. */

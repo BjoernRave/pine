@@ -4,6 +4,7 @@ import { ArrowUpIcon, CheckCheckIcon, CheckIcon, FilmIcon, ListChecksIcon, LogOu
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { ConversationAudio } from "@/components/audio-controls";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EventRow } from "@/components/event-row";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
@@ -542,6 +543,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 				</div>
 			</div>
 
+			<ConversationAudio />
 			{/* Transcript */}
 			<LightboxGalleryProvider>
 			<ScrollArea className="min-h-0 flex-1">

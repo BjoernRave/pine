@@ -21,6 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { session as sessions, type BrowserWindow, type Session, WebContentsView } from "electron";
 import { type WebSocket, WebSocketServer } from "ws";
+import { type BrowserAudio, browserAudioTarget } from "./browser-audio.ts";
 
 /**
  * Chromium's switches for what goes around a proxy (mcp/browser.ts NO_WAY_AROUND), for the whole
@@ -120,6 +121,7 @@ export interface Bounds {
 }
 
 export interface BrowserHostOptions {
+	onAudio?: (tabs: BrowserAudio[]) => void;
 	/** Called when a window's currently attached WebContentsView is claimed by another window. */
 	onPreempted?: (win: BrowserWindow) => void;
 	/** Whether `win` is the window in front, by the app's own record of focus events (the system's focus is not settled under a virtual screen, nor for a window never shown). */
@@ -143,7 +145,11 @@ export class BrowserHost {
 	private readonly onPreempted?: (win: BrowserWindow) => void;
 	private readonly inFront: (win: BrowserWindow) => boolean;
 
+	private readonly onAudio?: BrowserHostOptions["onAudio"];
+	private audioTimer?: NodeJS.Timeout;
+
 	constructor(options?: BrowserHostOptions) {
+		this.onAudio = options?.onAudio;
 		this.onPreempted = options?.onPreempted;
 		this.inFront = options?.inFront ?? ((win) => win.isFocused());
 	}
@@ -184,6 +190,36 @@ export class BrowserHost {
 	/** Whether a conversation's browser is here, with a page: the panel shows it instead of pictures. */
 	has(key: string): boolean {
 		return (this.rooms.get(key)?.tabs.length ?? 0) > 0;
+	}
+
+	/** Detached tabs can still play. Keep muted tabs visible even when Chromium reports silence. */
+	audio(): BrowserAudio[] {
+		const result: BrowserAudio[] = [];
+		for (const [room, { tabs }] of this.rooms) {
+			tabs.forEach(({ session, view }, index) => {
+				const wc = view.webContents;
+				if (wc.isDestroyed() || !(wc.isCurrentlyAudible() || wc.isAudioMuted())) return;
+				const title = wc.getTitle().replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").slice(0, 200);
+				result.push({ room, id: session, index, title, muted: wc.isAudioMuted() });
+			});
+		}
+		return result;
+	}
+
+	mute(room: unknown, id: unknown, muted: unknown): void {
+		const target = browserAudioTarget(this.rooms, room, id, muted);
+		if (!target || target.tab.view.webContents.isDestroyed()) return;
+		target.tab.view.webContents.setAudioMuted(target.muted);
+		this.audioChanged();
+	}
+
+	/** Coalesce title churn, brief pauses and bulk tab closes into one snapshot. */
+	private audioChanged(): void {
+		if (!this.onAudio || this.audioTimer) return;
+		this.audioTimer = setTimeout(() => {
+			this.audioTimer = undefined;
+			this.onAudio?.(this.audio());
+		}, 75);
 	}
 
 	private tabOf(key: string, view: WebContentsView): Tab | undefined {
@@ -307,6 +343,9 @@ export class BrowserHost {
 
 	close(): void {
 		for (const room of this.rooms.values()) this.drop(room);
+		clearTimeout(this.audioTimer);
+		this.audioTimer = undefined;
+		this.onAudio?.([]);
 		this.shownByWindow.clear();
 		// Neither HTTP closeAllConnections nor WebSocketServer.close ends upgraded sockets.
 		for (const ws of this.server?.clients ?? []) ws.terminate();
@@ -479,6 +518,10 @@ export class BrowserHost {
 		if (this.rooms.get(room.key) !== room || wc.isDestroyed() || !wc.debugger.isAttached()) throw new Error("browser session closed");
 		const tab: Tab = { id, view, session: `pine-${++this.n}`, drawing: Promise.resolve(), glowUntil: 0, emulatedFocus: true };
 		room.tabs.push(tab);
+		wc.on("audio-state-changed", () => this.audioChanged());
+		wc.on("page-title-updated", () => {
+			if (wc.isCurrentlyAudible() || wc.isAudioMuted()) this.audioChanged();
+		});
 		wc.debugger.on("message", (_e, method: string, params: any, sessionId?: string) => {
 			if (method === "Target.attachedToTarget" && params?.sessionId) room.inner.set(params.sessionId, tab);
 			if (method === "Target.detachedFromTarget" && params?.sessionId) room.inner.delete(params.sessionId);
@@ -509,6 +552,7 @@ export class BrowserHost {
 		const at = room.tabs.indexOf(tab);
 		if (at < 0) return;
 		room.tabs.splice(at, 1);
+		this.audioChanged();
 		for (const [s, t] of room.inner) if (t === tab) room.inner.delete(s);
 		for (const [win, entry] of [...this.shownByWindow]) {
 			if (entry.view === tab.view) {

@@ -1,5 +1,6 @@
 import { CrosshairIcon, DownloadIcon, LayoutTemplateIcon, MapPinIcon, PaletteIcon, XIcon } from "lucide-react";
-import { type MouseEvent, type MouseEventHandler, useEffect, useRef, useState } from "react";
+import { type MouseEvent, type MouseEventHandler, useContext, useEffect, useRef, useState } from "react";
+import { AudioRoom, previewAudio } from "../playback.ts";
 import {
 	type DesignFrameKind,
 	type DesignRect,
@@ -230,6 +231,7 @@ function DesignPreviewBody({
 	note,
 	version,
 }: DesignPreviewBodyProps) {
+	const room = useContext(AudioRoom);
 	const isImage = frameKind === "image" && Boolean(workspace && file);
 	const isHtml = !isImage && Boolean(workspace && file && isDesignHtmlFile(file));
 	const cacheKey = isHtml ? `${agent}\0${session ?? ""}\0${scope ?? "agent"}\0${workspace}\0${file}\0${version ?? 0}` : "";
@@ -281,6 +283,7 @@ function DesignPreviewBody({
 		const iframe = iframeRef.current;
 		if (!iframe) return;
 		let port: MessagePort | null = null;
+		const audio = previewAudio(room, `Design preview · ${bundle.file}`, (message) => port?.postMessage(message));
 		let revealTimer: number | undefined;
 		let closed = false;
 
@@ -293,7 +296,7 @@ function DesignPreviewBody({
 		};
 
 		const onMessage = (e: MessageEvent) => {
-			if (closed || e.source !== iframe.contentWindow) return;
+			if (closed || port || e.source !== iframe.contentWindow) return;
 			const data = e.data;
 			if (!data || typeof data !== "object" || data.type !== "booted") return;
 			const ch = new MessageChannel();
@@ -302,6 +305,7 @@ function DesignPreviewBody({
 				if (closed) return;
 				const msg = pe.data;
 				if (!msg || typeof msg !== "object") return;
+				if (msg.type === "audio") return audio.receive(msg);
 				if (msg.type === "port-ready") {
 					port?.postMessage({
 						type: "render",
@@ -332,12 +336,13 @@ function DesignPreviewBody({
 				}
 			};
 			port.start();
-			iframe.contentWindow?.postMessage({ type: "init-port" }, "*", [ch.port2]);
+			iframe.contentWindow?.postMessage({ type: "init-port", audio: Boolean(room) }, "*", [ch.port2]);
 		};
 
 		window.addEventListener("message", onMessage);
 		return () => {
 			closed = true;
+			audio.close();
 			if (revealTimer !== undefined) window.clearTimeout(revealTimer);
 			window.removeEventListener("message", onMessage);
 			if (port) {
@@ -345,7 +350,7 @@ function DesignPreviewBody({
 				port.close();
 			}
 		};
-	}, [isHtml, bundle, nodeId, selector]);
+	}, [isHtml, bundle, nodeId, selector, room]);
 
 	const frameW = bundle?.width ?? 1280;
 	const frameH = bundle?.height ?? 800;

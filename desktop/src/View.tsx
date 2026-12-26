@@ -6,7 +6,8 @@
 // in full: what asks them, on top, and below the view what happened and what is chosen, in words.
 // Without a view (none in the folder, or `ui.view` "off") the app shows no button for the panel.
 import { ChevronRightIcon, CircleCheckIcon, CircleXIcon, ClipboardListIcon, ClockIcon, CopyIcon, ExternalLinkIcon, HourglassIcon, PenLineIcon, RadarIcon, RadioIcon, ShieldIcon, ShieldOffIcon, SparklesIcon, TriangleAlertIcon, UserIcon, WebhookIcon, WrenchIcon, XIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AudioRoom, previewAudio } from "./playback.ts";
 import { useMediaQuery } from "usehooks-ts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -466,6 +467,7 @@ export function ViewPanel({ id }: { id: string }) {
  */
 function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => void }) {
 	const frame = useRef<HTMLIFrameElement>(null);
+	const room = useContext(AudioRoom);
 	const [code, setCode] = useState<{ code: string } | { problem: string }>();
 	const [error, setError] = useState<string>();
 	const [ready, setReady] = useState(false);
@@ -493,6 +495,7 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 		};
 		const stateNow = () => viewStateOf(world, { colorOf, holdings, selected: target(), dark: document.documentElement.classList.contains("dark"), focused: store.focused });
 		const post = (m: unknown) => f.contentWindow?.postMessage(m, "*");
+		const audio = previewAudio(room, `View · ${id}`, post);
 		let loaded = false;
 		let sent = 0;
 		let pending: number | undefined;
@@ -511,11 +514,12 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 		const onMessage = (e: MessageEvent) => {
 			// Only the frame this panel made speaks to it; what it says is checked, never taken at its word.
 			if (e.source !== f.contentWindow) return;
-			const m = e.data as { type?: unknown; target?: unknown; message?: unknown };
+			const m = e.data as { type?: unknown; target?: unknown; message?: unknown; active?: unknown; muted?: unknown };
 			if (m?.type === "booted" && !loaded) {
 				loaded = true;
-				post({ type: "load", code: code.code, state: stateNow() });
-			} else if (m?.type === "ready") setReady(true);
+				post({ type: "load", code: code.code, state: stateNow(), audio: Boolean(room) });
+			} else if (m?.type === "audio" && loaded) audio.receive(m);
+			else if (m?.type === "ready") setReady(true);
 			else if (m?.type === "error") setError(String(m.message ?? "").slice(0, 400));
 			else if (m?.type === "select") {
 				const t = knownTarget(world, m.target);
@@ -531,12 +535,13 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 		};
 		window.addEventListener("message", onMessage);
 		return () => {
+			audio.close();
 			unsubscribe();
 			if (pending !== undefined) window.clearTimeout(pending);
 			happenings.delete(hear);
 			window.removeEventListener("message", onMessage);
 		};
-	}, [code]);
+	}, [code, id, room]);
 
 	// What is chosen in the panel goes to the view at once, and so does the window coming to the front or going behind.
 	const focused = useModel(store).focused;

@@ -3,6 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
+import { ConversationAudio } from "@/components/audio-controls";
 import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, Volume2Icon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ReadAloudInlineBars } from "@/components/read-aloud-control";
@@ -1557,7 +1558,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 				<Picture url={item.url} name={item.name} />
 			) : (
 				<div className={MEDIA.box[item.kind]}>
-					{item.kind === "video" ? <Video className={MEDIA.video} src={item.url} onContextMenu={onMediaContextMenu("video", item.url)} /> : <Sound src={item.url} name={item.name} onContextMenu={onMediaContextMenu("audio", item.url)} />}
+					{item.kind === "video" ? <Video label={`Inline video · ${item.name}`} className={MEDIA.video} src={item.url} onContextMenu={onMediaContextMenu("video", item.url)} /> : <Sound id={`media:${item.id}`} src={item.url} name={item.name} onContextMenu={onMediaContextMenu("audio", item.url)} />}
 					{item.kind === "audio" ? null : <div className={MEDIA.cap}>{item.name}</div>}
 				</div>
 			);
@@ -2968,6 +2969,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 			} : undefined}
 		>
 			<ConvHead tab={tab} firstPrompt={firstPrompt} onJumpToFirstPrompt={jumpToFirstPrompt} />
+			<ConversationAudio />
 			{selected && chat ? (
 				<SelectionToolbar rect={selected.rect}>
 					<SelectionToolbarButton icon={QuoteIcon} label="Quote" data-action="quote" onClick={() => quote(false)} />

@@ -4,6 +4,7 @@
 // port transferred on boot before any design script runs, so design JavaScript can never spoof
 // host messages or trigger file writes.
 import { type DesignTokenMode, rewriteCssUrls } from "../../src/design.ts";
+import { frameAudio } from "./frame-audio.ts";
 
 type ToolMode = "select" | "annotate" | "preview";
 
@@ -15,6 +16,7 @@ type PatchDomMsg =
 	| { type: "patch-dom"; op: "setTokens"; tokens: Array<{ name: string; value: string }>; mode?: string };
 
 type InMsg =
+	| { type: "mute"; muted: boolean }
 	| {
 			type: "render";
 			file: string;
@@ -1181,7 +1183,12 @@ const onBootstrap = (e: MessageEvent) => {
 		window.removeEventListener("message", onBootstrap);
 		const port = e.ports[0];
 		sendToHost = nativePortPostMessage.bind(port);
-		port.onmessage = (pe: MessageEvent<InMsg>) => handleMessage(pe.data);
+		const mute = m.audio === true ? frameAudio(tell) : undefined;
+		port.onmessage = (pe: MessageEvent<InMsg>) => {
+			const data = pe.data;
+			if (data?.type === "mute" && typeof data.muted === "boolean") mute?.(data.muted);
+			else handleMessage(data);
+		};
 		port.start();
 		tell({ type: "port-ready" });
 	}
