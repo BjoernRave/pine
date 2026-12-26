@@ -79,9 +79,17 @@ if (HEADLESS && isMac) app.setActivationPolicy("accessory");
 // The agent's browser is in this window (browser-host.ts): what goes around its proxy is switched off for the app.
 for (const [name, value] of BROWSER_SWITCHES) app.commandLine.appendSwitch(name, value);
 
-// A second set of windows and data for tests and for trying things out beside the real app.
+// A side-by-side Mac build must not adopt a production profile from the login shell.
+const forkMac = isMac && app.isPackaged;
+if (forkMac) {
+	process.env.PINE_HOME = path.join(os.homedir(), ".pine-fork");
+	process.env.PINE_DESKTOP_DATA = path.join(app.getPath("appData"), "Pine Fork");
+	process.env.PINE_DESKTOP_RELEASES = "";
+	delete process.env.PINE_CLI;
+	delete process.env.PINE_NODE;
+}
 if (process.env.PINE_DESKTOP_DATA) app.setPath("userData", path.resolve(process.env.PINE_DESKTOP_DATA));
-app.setName("Pine");
+app.setName(forkMac ? "Pine Fork" : "Pine");
 // Its notifications, its taskbar button and its installer's shortcut are one app on Windows: the appId pack.mjs gives it.
 if (isWindows) app.setAppUserModelId("dev.pine.desktop");
 
@@ -1991,7 +1999,7 @@ function buildMenu(): void {
 			? [
 					{
 						label: "Pine",
-						submenu: [{ role: "about" as const }, ...(RELEASE_API ? [item("Check for Updates…", "updates")] : []), { type: "separator" as const }, item("Settings…", "settings", "Cmd+,"), item("Add a Device…", "add-device", "Cmd+Shift+D"), ...(RESOURCES && fs.existsSync(path.join(RESOURCES, "bin", "pine")) ? [{ label: "pine in a Terminal…", click: () => void commandFromMenu() }] : []), { type: "separator" as const }, { role: "services" as const }, { type: "separator" as const }, { role: "hide" as const }, { role: "hideOthers" as const }, { role: "unhide" as const }, { type: "separator" as const }, { role: "quit" as const }],
+						submenu: [{ role: "about" as const }, ...(RELEASE_API ? [item("Check for Updates…", "updates")] : []), { type: "separator" as const }, item("Settings…", "settings", "Cmd+,"), item("Add a Device…", "add-device", "Cmd+Shift+D"), ...(!forkMac && RESOURCES && fs.existsSync(path.join(RESOURCES, "bin", "pine")) ? [{ label: "pine in a Terminal…", click: () => void commandFromMenu() }] : []), { type: "separator" as const }, { role: "services" as const }, { type: "separator" as const }, { role: "hide" as const }, { role: "hideOthers" as const }, { role: "unhide" as const }, { type: "separator" as const }, { role: "quit" as const }],
 					},
 				]
 			: []),
@@ -2306,7 +2314,7 @@ function wire(): void {
 	handle("pine:init", async (w) => {
 		launch ??= await findPine(APP_ROOT, RESOURCES);
 		const linux = process.platform === "linux";
-		const home = cleanHome(prefs.home);
+		const home = cleanHome(prefs.home) ?? (forkMac ? process.env.PINE_HOME : undefined);
 		const args = ["init", ...(home ? [home] : []), ...(linux ? [] : ["--yes"])];
 		let leftToOwner = false;
 		const code = await runPine(
@@ -2325,6 +2333,7 @@ function wire(): void {
 		return runPine(launch, ["browser-install"], (line) => sendTo(w, "pine:init-line", line), process.env.PINE_SKIP_DOWNLOADS ? { PINE_SKIP_DOWNLOADS: "1" } : {});
 	});
 	handle("pine:command", async (_w, action?: string) => {
+		if (forkMac && (action === "install" || action === "remove")) throw new Error("Pine Fork leaves the system pine command unchanged.");
 		const env = await loginEnv();
 		return worded(action === "install" ? await install(RESOURCES, env) : action === "remove" ? await remove(RESOURCES, env) : look(RESOURCES, env));
 	});

@@ -255,6 +255,13 @@ if (carries && !prepackaged) {
 	fs.rmSync(stage, { recursive: true, force: true });
 	fs.mkdirSync(path.dirname(stage), { recursive: true });
 	fs.cpSync(path.join(repo, "build"), stage, { recursive: true });
+	// Only new homes created with the Mac fork use this separate loopback port.
+	if (system === "darwin") {
+		const example = path.join(stage, "examples", "home", "pine.json");
+		const defaults = JSON.parse(fs.readFileSync(example, "utf8"));
+		defaults.http.port = 17463;
+		fs.writeFileSync(example, `${JSON.stringify(defaults, null, 2)}\n`);
+	}
 	// What pine is built on, as an install of the package would fetch it.
 	const install = ["install", "--omit=dev", "--no-audit", "--no-fund", "--no-package-lock"];
 	// npm is a .cmd on Windows, which runs only through the shell there.
@@ -410,8 +417,8 @@ const made = await packApp({
 	publish: "never",
 	...(prepackaged ? { prepackaged } : {}),
 	config: {
-		appId: "dev.pine.desktop",
-		productName: "Pine",
+		appId: system === "darwin" ? "dev.pine.desktop.bjoernfork" : "dev.pine.desktop",
+		productName: system === "darwin" ? "Pine Fork" : "Pine",
 		copyright: "pine contributors",
 		directories: { output: path.relative(root, out), buildResources: "assets" },
 		// The app has the version of the pine it carries: they are made and handed out together.
@@ -489,7 +496,7 @@ const made = await packApp({
 		},
 		dmg: { title: `Pine ${pineVersion}` },
 		// `pine://pair` (ADR 0005): a page of the web client opens the app on this computer to add a device.
-		protocols: [{ name: "Pine", schemes: ["pine"] }],
+		protocols: system === "darwin" ? [] : [{ name: "Pine", schemes: ["pine"] }],
 		linux: {
 			target: forArch(targets),
 			icon: "assets/icon.png",
@@ -510,7 +517,7 @@ const made = await packApp({
 });
 
 /** The app itself, in the folder the packer made: what the smoke test starts. */
-const app = system === "darwin" ? path.join(appOutDir ?? path.join(out, arch === "arm64" ? "mac-arm64" : "mac"), "Pine.app") : appOutDir;
+const app = system === "darwin" ? path.join(appOutDir ?? path.join(out, arch === "arm64" ? "mac-arm64" : "mac"), "Pine Fork.app") : appOutDir;
 if (system === "darwin" && !prepackaged) {
 	// Every part has to carry a signature the whole agrees with, or the system will not start it elsewhere.
 	run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app], root);

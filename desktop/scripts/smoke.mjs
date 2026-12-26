@@ -19,7 +19,7 @@ const windows = system === "win32";
 
 /** Where pack.mjs puts the app for this system and processor, and how its folder is laid out. */
 const LAYOUT = {
-	darwin: { packed: path.join(process.arch === "arm64" ? "mac-arm64" : "mac", "Pine.app"), copy: "Pine.app", binary: "Pine.app/Contents/MacOS/Pine", resources: "Pine.app/Contents/Resources", node: "node/bin/node" },
+	darwin: { packed: path.join(process.arch === "arm64" ? "mac-arm64" : "mac", "Pine Fork.app"), copy: "Pine Fork.app", binary: "Pine Fork.app/Contents/MacOS/Pine Fork", resources: "Pine Fork.app/Contents/Resources", node: "node/bin/node" },
 	linux: { packed: process.arch === "arm64" ? "linux-arm64-unpacked" : "linux-unpacked", copy: "Pine", binary: "Pine/pine-desktop", resources: "Pine/resources", node: "node/bin/node" },
 	win32: { packed: process.arch === "arm64" ? "win-arm64-unpacked" : "win-unpacked", copy: "Pine", binary: "Pine/Pine.exe", resources: "Pine/resources", node: "node/node.exe" },
 }[system];
