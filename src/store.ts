@@ -473,8 +473,9 @@ export class TaskStore {
 		return row ? this.fromRow(row) : undefined;
 	}
 
-	list(q: { status?: TaskStatus; agent?: string; session?: string; after?: number; before?: number; limit?: number } = {}): Task[] {
+	list(q: { status?: TaskStatus; agent?: string; session?: string; after?: number; before?: number; limit?: number; turnsOnly?: boolean } = {}): Task[] {
 		const where: string[] = [];
+		if (q.turnsOnly) where.push("depth = 0 AND COALESCE(json_extract(meta, '$.compact'), 0) != 1");
 		const args: any[] = [];
 		if (q.status) where.push("status = ?"), args.push(q.status);
 		if (q.agent) where.push("agent = ?"), args.push(q.agent);
@@ -572,17 +573,23 @@ export class TaskStore {
 	}
 
 	/** Named sessions of an agent that have had tasks, most recently used first, with each session's first owner prompt as `topic`. */
-	sessions(agent: string): Array<{ session: string; tasks: number; last: number; topic?: string }> {
+	sessions(agent: string, replies = false): Array<{ session: string; tasks: number; last: number; lastReply?: number; topic?: string }> {
+		// Only the cross-machine overview needs a reply watermark. Seek backwards by (agent, session, id)
+		// to avoid scanning every answer in every conversation on each refresh.
+		const latest = replies ? `(SELECT id FROM tasks r WHERE r.agent = s.agent AND r.session = s.session
+			AND depth = 0 AND status = 'done' AND result IS NOT NULL AND trim(result, char(9, 10, 13, 32)) NOT IN ('', 'NO_REPLY', 'SILENT')
+			AND json_extract(r.meta, '$.steered') IS NULL AND COALESCE(json_extract(r.meta, '$.compact'), 0) != 1
+			ORDER BY id DESC LIMIT 1)` : "NULL";
 		const rows = this.db.prepare(`
-			SELECT s.session, s.tasks, s.last, t.prompt, t.meta FROM (
-				SELECT session, COUNT(*) AS tasks, MAX(created) AS last,
+			SELECT s.session, s.tasks, s.last, ${latest} AS reply, t.prompt, t.meta FROM (
+				SELECT agent, session, COUNT(*) AS tasks, MAX(created) AS last,
 					MIN(id) FILTER (WHERE kind = 'prompt' AND depth = 0 AND COALESCE(json_extract(meta, '$.compact'), 0) != 1) AS first_id
 				FROM tasks WHERE agent = ? AND session NOT LIKE '\\_t%' ESCAPE '\\' GROUP BY session
 			) s LEFT JOIN tasks t ON t.id = s.first_id ORDER BY s.last DESC
-		`).iterate(agent) as Iterable<{ session: string; tasks: number; last: number; prompt: string | null; meta: string | null }>;
+		`).iterate(agent) as Iterable<{ session: string; tasks: number; last: number; reply: number | null; prompt: string | null; meta: string | null }>;
 		return Array.from(rows, (r) => {
 			const topic = r.prompt == null ? undefined : sessionTopic(r.prompt, parse(r.meta));
-			return { session: r.session, tasks: r.tasks, last: r.last, ...(topic ? { topic } : {}) };
+			return { session: r.session, tasks: r.tasks, last: r.last, ...(r.reply ? { lastReply: r.reply } : {}), ...(topic ? { topic } : {}) };
 		});
 	}
 

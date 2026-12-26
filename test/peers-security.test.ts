@@ -4,6 +4,7 @@ import test from "node:test";
 import { classify } from "../src/actions.ts";
 import { isRemoteDelegatePattern, matchRemoteDelegate, parsePeerTarget, validPeerName } from "../src/config.ts";
 import { copyNames, HAND_BYTES, HAND_FILES } from "../src/handover.ts";
+import { machineControlRequest, requireMachineOwner, validMachineReply } from "../src/machine-view.ts";
 import {
 	buildInviteLink,
 	deriveSasCode,
@@ -28,6 +29,7 @@ import {
 	peerIdFromPublicKey,
 	type PeerRecord,
 	RateLimiter,
+	savedPeerGrant,
 } from "../src/peer-protocol.ts";
 
 /** Create a connected pair of in-memory Duplex streams (zero sockets, zero timers). */
@@ -381,9 +383,40 @@ test("Rule 19: bare '*' stays local-only for non-main agents, explicit remote pa
 	assert.equal(classify("delegate", { agent: "dev", task: "hi" }, ctxBase).cls, "local");
 });
 
+test("All machines: require the live owner grant and the authenticated machine, even after reloading or reusing an alias", () => {
+	const owner = makePeer({ trust: "owner", agents: ["*"], approval: "auto", rateLimit: 0, files: true });
+	const other = makePeer();
+	const check = (patch: Partial<PeerRecord>) => requireMachineOwner({ ...owner, ...patch }, owner.peerId, owner.peerId);
+	check(savedPeerGrant(owner));
+	for (const patch of [savedPeerGrant(other), savedPeerGrant({}), { agents: ["dev"] }, { files: false }, { rateLimit: 3 }, { approval: "ask" as const }, { peerId: other.peerId }]) {
+		assert.throws(() => check(patch), { code: "forbidden" });
+	}
+	assert.throws(() => requireMachineOwner(owner, other.peerId, owner.peerId), { code: "forbidden" });
+	assert.throws(() => requireMachineOwner(undefined, owner.peerId, owner.peerId), { code: "forbidden" });
+});
+
+test("All machines: fixed operations cannot smuggle a path, switch the session or change prompt authority", () => {
+	const q = { op: "send", agent: "main", session: "work", prompt: "Continue", path: "/approvals", mode: "bypass", headers: { authorization: "x" } };
+	const request = machineControlRequest(q);
+	assert.equal(request.path, "/agents/main/prompt?existing=1");
+	assert.equal(validMachineReply("send", { task: 3 }), true);
+	assert.equal(validMachineReply("send", { ok: true }), false);
+	assert.equal(validMachineReply("list", { agents: [{ id: "../peers", conversations: [] }], automations: [], approvals: 0 }), false);
+	assert.deepEqual(JSON.parse(Buffer.from(request.bodyBase64!, "base64").toString()), { session: "work", prompt: "Continue", wait: false });
+	assert.deepEqual(request.headers, { "content-type": "application/json" });
+	assert.equal(machineControlRequest({ ...q, op: "history", before: 12 }).path, "/ui/machine/history?agent=main&session=work&before=12");
+	for (const patch of [{ op: "approve" }, { agent: "../peers" }, { session: "new" }, { session: "_t1" }, { session: "room-live-1" }, { session: "work~u" }, { session: "work~safe" }, { session: "work&session=other" }]) {
+		assert.throws(() => machineControlRequest({ ...q, ...patch }), { code: "bad_request" });
+	}
+});
+
 test("Rule 10 + Rule 19: peer Control API proxy strictly requires owner trust, strips wire auth headers, and blocks proxy recursion", () => {
 	const untrusted = makePeer({ name: "alice", trust: "untrusted" });
-	const owner = makePeer({ name: "mm", trust: "owner" });
+	const owner = makePeer({ name: "mm", trust: "owner", agents: ["*"], approval: "auto", rateLimit: 0, files: true });
+	const agentOnly = { ...owner, agents: ["dev"] };
+	for (const path of ["/ui/machine", "/ui/machine/history?agent=main&session=work", "/agents"]) {
+		assert.throws(() => enforceControlAccess(agentOnly, "GET", path), { code: "forbidden" });
+	}
 
 	// Untrusted peer is strictly rejected on every Control API path
 	assert.throws(
@@ -409,7 +442,7 @@ test("Rule 10 + Rule 19: peer Control API proxy strictly requires owner trust, s
 	assert.deepEqual(ok.headers, { "content-type": "application/json", range: "bytes=0-100" });
 
 	// Recursive peer proxy paths and stdio upgrade endpoint are always blocked even for owner peers
-	for (const blocked of ["/peers/proxy/other/agents", "/peers/proxy", "/peers/stdio"]) {
+	for (const blocked of ["/peers/proxy/other/agents", "/peers/proxy", "/peers/stdio", "/peers/machine?peer=other", "/events/stream/%2e%2e/../peers/machine", "/peers//%70roxy/other/agents"]) {
 		assert.throws(
 			() => enforceControlAccess(owner, "GET", blocked),
 			(err: unknown) => err instanceof PeerError && err.code === "forbidden",

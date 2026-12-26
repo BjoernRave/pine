@@ -3,6 +3,7 @@ import { bridge, MEDIA_BASE } from "./bridge.ts";
 import { MEDIA_THUMB_WIDTHS, mediaSrcSet as buildMediaSrcSet, mediaVariant as buildMediaVariant, type MediaThumbWidth } from "./lib/media-variant.ts";
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
+import type { MachineHistory, MachineView } from "../../src/machine-sidebar.ts";
 import type { SentReference } from "../../src/references.ts";
 import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole } from "../../src/live-links.ts";
 import type { GuestShareSnapshot } from "./bridge.ts";
@@ -1530,6 +1531,9 @@ export const api = {
 	loginAnswer: (id: string, body: { answer: string } | { cancel: true }) => post<{ ok: boolean }>(`/models/login/${e(id)}`, body),
 	logout: (provider: string) => post<{ ok: boolean }>("/models/logout", { provider }),
 	peers: () => get<PeersStatus>("/peers"),
+	machineView: (peer?: Pick<PeerSummary, "name" | "peerId">) => get<MachineView>(peer ? `/peers/machine${qs({ peer: peer.name, id: peer.peerId })}` : "/ui/machine"),
+	machineHistory: (target: MachineTarget, before?: number) => get<MachineHistory>(machinePath(target, before)),
+	machineSend: (target: MachineTarget, prompt: string) => post<{ task: number }>(machinePath(target), { prompt }),
 	peersSetSettings: (body: { enabled?: boolean; visible?: boolean; service?: string }) => post<PeersStatus>("/peers/settings", body),
 	peersAdd: (body: { name: string; sshHost: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/add", body),
 	peersInvite: (body: { name: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ invite: PeerInvite & { link: string } }>("/peers/invite", body),
@@ -1587,6 +1591,17 @@ export type PeerApproval = "ask" | "auto";
 export interface PeerRemoteAgent {
 	id: string;
 	description?: string;
+}
+
+export interface MachineTarget {
+	peer: string;
+	id: string;
+	agent: string;
+	session: string;
+}
+
+function machinePath({ peer, id, agent, session }: MachineTarget, before?: number): string {
+	return `/peers/machine${qs({ peer, id, agent, session, before })}`;
 }
 
 export interface PeerSummary {

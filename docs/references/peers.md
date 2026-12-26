@@ -4,9 +4,9 @@ Connect your own pine machines â€” on the LAN, over SSH, or over the internet â€
 between them, chat with remote agents, inspect their workspace in the code panel, and let local
 agents delegate tasks across machines.
 
-Every paired computer belongs to you with full access: all agents, automatic approval, unlimited
-requests, and file transfers enabled. There is no guest mode or per-peer permission sheet to
-configure.
+**Settings > Pair** is for your own computers. It grants full owner access: all agents, automatic
+approval, unlimited requests, and file transfers. CLI pairings can be more limited. Those grants
+are preserved across restarts and do not give access to a whole computer.
 
 ## Pairing a peer
 
@@ -21,10 +21,26 @@ Pairing, renaming, and unpairing computers are owner-only actions via **Settings
 
 ## Switching to a paired computer
 
-Any paired computer can be switched to directly in the Pine desktop app (via the sidebar machine
+A computer that grants full owner access can be switched to in the Pine desktop app (via the sidebar machine
 switcher or the command palette) without requiring SSH. The local daemon proxies authenticated
 Control API calls and `/events/stream` SSE events over the mutual-Ed25519 `PeerChannel`
 (`/peers/proxy/<name>/...`).
+
+## All machines in one window
+
+From the machine menu at the foot of the sidebar, select **All machines**. Choose **Show in
+sidebar** on each paired computer you want to include in this window. Both ends must have full
+owner access and support this view. The overview lists agents, existing owner conversations,
+sources, schedules and routes by host. Offline computers stay listed without their data.
+
+Select a conversation to read or reply in a tab labeled with its host. The rest of the window
+stays connected to its original computer. Remote tabs show text, not attachments or tool output.
+They do not queue offline sends. Review approvals and send messages to conversations with live
+guests on the host. One-off, outside and mode-restricted sessions are not available here.
+
+The sidebar refreshes every few seconds. A dot marks replies received since the first refresh
+in this window; working and pending approval indicators take priority. Use the back arrow to
+return to the usual sidebar. Already open remote tabs keep working until you close them.
 
 ## Live references and guest sharing
 
