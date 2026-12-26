@@ -12,6 +12,8 @@ import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
 import { MediaThumbs, parseThumbWidth } from "./media-thumbs.ts";
+import { openOutput } from "./output-file.ts";
+import { MAX_MODEL_BYTES, modelFile } from "./output-link.ts";
 import { latestRelease, recentReleases, releaseByTag, releaseMedia } from "./releases.ts";
 import type { Notices } from "./notices.ts";
 import type { AgentManager } from "./agents.ts";
@@ -272,7 +274,16 @@ export class HttpServer {
 			res.writeHead(200, { ...headers, "content-length": p.bytes.length });
 			res.end(p.bytes);
 		};
-		const sendDownload = async (plan: DownloadPlan) => {
+		const output = async (agent: string, session: string, file: string) => {
+			try {
+				const hit = await openOutput(this.manager.outputRoots(agent, session), file);
+				if (hit) return hit;
+			} catch {
+				// Don't leak OS errors, including the path of a restricted folder.
+			}
+			throw new HttpError(404, "File missing or access denied.");
+		};
+		const sendDownload = async (plan: DownloadPlan, handle?: fs.promises.FileHandle) => {
 			if (res.destroyed) return;
 			res.setTimeout(0);
 			res.writeHead(200, {
@@ -290,7 +301,7 @@ export class HttpServer {
 			try {
 				if (plan.kind === "file") {
 					if (plan.size) {
-						const stream = fs.createReadStream(plan.path, { end: plan.size - 1 });
+						const stream = handle ? handle.createReadStream({ end: plan.size - 1, autoClose: false }) : fs.createReadStream(plan.path, { end: plan.size - 1 });
 						await pipeline(stream, res, { end: false, signal: gone.signal });
 						if (stream.bytesRead !== plan.size) res.destroy();
 					}
@@ -565,6 +576,23 @@ export class HttpServer {
 							const bytes = await this.manager.computerFrame(needAgent(), session);
 							return sendPicture(bytes ? { mime: "image/jpeg", bytes } : undefined);
 						}
+						if (sub === "view" && parts[3] === "output") {
+							const { info, handle } = await output(needAgent(), q.get("session") ?? "", q.get("path") ?? "");
+							try {
+								// Even when too large to preview, the file still has actions. Return metadata and
+								// optional geometry bytes from the same checked descriptor, never a second lookup.
+								if (!q.has("preview") || !modelFile(info.path) || info.size > MAX_MODEL_BYTES) return send(200, info);
+								const data = Buffer.alloc(info.size);
+								for (let pos = 0; pos < data.length;) {
+									const { bytesRead } = await handle.read(data, pos, data.length - pos, pos);
+									if (!bytesRead) throw new HttpError(409, "File changed. Try again.");
+									pos += bytesRead;
+								}
+								return send(200, { ...info, base64: data.toString("base64") });
+							} finally {
+								await handle.close();
+							}
+						}
 						if (sub === "view" && (parts[3] === "turn" || parts[3] === "turndiff")) {
 							const found = parts[3] === "turn" ? await this.manager.lastTurn(needAgent(), session) : await this.manager.lastTurnDiff(needAgent(), session, q.get("path") ?? "");
 							if (!found) throw new HttpError(404, "nothing there");
@@ -754,7 +782,17 @@ export class HttpServer {
 			}
 			// Raw file or ZIP archive download of files in a conversation's folder or pine's home (owner-only).
 			if (parts[0] === "agents" && parts[2] === "view" && parts[3] === "download" && parts.length === 4) {
-				const root = this.manager.viewRoot(parts[1], typeof body.session === "string" && body.session ? body.session : "main");
+				const session = typeof body.session === "string" && body.session ? body.session : "main";
+				if (typeof body.output === "string") {
+					const { info, handle } = await output(parts[1], typeof body.session === "string" ? body.session : "", body.output);
+					try {
+						if (body.expected !== info.path) throw new HttpError(409, "File location changed. Try again.");
+						return await sendDownload({ kind: "file", path: info.path, size: info.size, name: path.basename(info.path) }, handle);
+					} finally {
+						await handle.close();
+					}
+				}
+				const root = this.manager.viewRoot(parts[1], session);
 				if (!root) throw new HttpError(404, "no such agent");
 				return await sendDownload(prepareDownload(root, body.paths, { folderName: path.basename(root) }));
 			}

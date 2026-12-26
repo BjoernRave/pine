@@ -260,6 +260,16 @@ const PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www
 const picture: Made[] = [{ t: "media", kind: "image", name: "okapi.svg", url: PICTURE }];
 export const Picture: Story = { args: { items: picture } };
 
+/** A saved answer with multiple deliverables, alongside the existing image lightbox. */
+export const FileDeliverables: Story = {
+	args: {
+		items: [
+			...picture,
+			{ t: "answer", task: 1, agent: "main", live: false, text: "- [Download left badge (.3mf)](exports/left.3mf)\n- [Right badge](exports/Right%20badge.stl)\n- [Dimensions](exports/drawings/dimensions.pdf)" },
+		],
+	},
+};
+
 /** Pictures and files sent by the owner stay on the owner's side as stock Attachments above the bubble (single or grouped), while agent media stays on the agent's side. */
 const ownerPicture: Made[] = [
 	{ t: "user", text: "What does this screenshot show?", images: [{ name: "CleanShot 2026-12-05 at 4.02.46 PM@2x.png", url: PICTURE }], steer: { task: 2, into: 1, read: now }, at: now },

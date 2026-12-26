@@ -217,6 +217,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
   - TOOLS.md: your own tool defaults and setup notes (overrides shared TOOLS.md).
   - MEMORY.md: brief cross-conversation facts, decisions, preferences; write right away and prune or move details to other files as it grows.
 - ${ownerFiles}
+- For each local file you deliver, use a Markdown link like [Left badge](exports/left.3mf) relative to this conversation's folder or workspace. Encode spaces as %20. Use ordinary files, not symlinks or file: URLs. Desktop can preview STL and 3MF links on click. For inline media use the image syntax below instead.
 - Save long plans, designs, specs, or detailed breakdowns in full as a .md file in the current folder${ownerTurn ? ", open it with open_file," : ""} and send only a brief summary and path in chat. Show local images, video, or audio once with ![caption](path) (no extra link; never play audio via shell; in safe/manual modes only files inside your workspace, designs/, or the open folder render, so save or copy there first). Download remote media first; do not re-embed images already returned by a tool. Fold short optional snippets in <details><summary>label</summary>...</details>.
 </working>
 
@@ -2808,6 +2809,19 @@ export class AgentManager {
 	viewRoot(agentId: string, session: string): string | undefined {
 		const agent = this.cfg.agents[agentId];
 		return agent ? (this.folderOf(agentId, session) ?? realish(agent.workspace)) : undefined;
+	}
+
+	/** Owner answer links never inherit bypass access or an untrusted run's parent folder. */
+	outputRoots(agentId: string, session: string): string[] {
+		const agent = this.cfg.agents[agentId];
+		if (!agent || !session || this.imageSessionLevel(agent, session).untrusted) return [];
+		// Canonicalize parent aliases (e.g. /var on macOS), not a replaced workspace.
+		const workspace = path.join(realish(path.dirname(agent.workspace)), path.basename(agent.workspace));
+		if (realish(agent.workspace) !== workspace) return [];
+		const folder = this.folderOf(agentId, session);
+		if (!folder || folder === workspace) return [workspace];
+		if (realish(folder) !== folder || this.folderProblem(agent, folder)) return [];
+		return [folder, workspace];
 	}
 
 	/** Entries on the active branch of a session directory, parsed once. */

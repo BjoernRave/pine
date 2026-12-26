@@ -3,6 +3,7 @@ import { bridge, MEDIA_BASE } from "./bridge.ts";
 import { MEDIA_THUMB_WIDTHS, mediaSrcSet as buildMediaSrcSet, mediaVariant as buildMediaVariant, type MediaThumbWidth } from "./lib/media-variant.ts";
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
+import type { OutputFile } from "../../src/output-link.ts";
 import type { SentReference } from "../../src/references.ts";
 import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole } from "../../src/live-links.ts";
 import type { GuestShareSnapshot } from "./bridge.ts";
@@ -1368,6 +1369,7 @@ export const api = {
 	/** Saves a file of pine's home that is the owner's to change by hand; pine refuses the others. */
 	homeWrite: (file: string, text: string) => post<{ size: number }>("/home/write", { path: file, text }),
 	tree: (agent: string, session: string, dir: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number }>; more: boolean }>(`${a(agent)}/view/tree${s(session)}&path=${e(dir)}`),
+	output: (agent: string, session: string, file: string, preview = false) => get<OutputFile & { base64?: string }>(`${a(agent)}/view/output${s(session)}&path=${e(file)}${preview ? "&preview=1" : ""}`),
 	file: (agent: string, session: string, file: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean }>(`${a(agent)}/view/file${s(session)}&path=${e(file)}&max=2000000`),
 	writeFile: (agent: string, session: string, file: string, text: string) => post<{ size: number }>(`${a(agent)}/view/write`, { session, path: file, text }),
 	find: (agent: string, session: string, q: string) => get<{ files: string[] }>(`${a(agent)}/view/find${s(session)}&q=${e(q)}`),

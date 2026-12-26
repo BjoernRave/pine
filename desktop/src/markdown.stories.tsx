@@ -36,6 +36,32 @@ type Story = StoryObj<typeof meta>;
 
 export const Table: Story = {};
 
+/** No daemon or external fetch. The second model demonstrates a missing file. */
+export const LocalOutputs: Story = {
+	args: {
+		where: { agent: "main", session: "badges", outputs: true },
+		text: [
+			"- [Left badge](exports/Badge%20files/left.stl)",
+			"- [Download right badge (.3mf)](exports/Badge%20files/right.3mf)",
+			"- [Assembly notes](exports/notes.md)",
+		].join("\n"),
+	},
+	beforeEach: () => {
+		const call = window.pine.call;
+		const vertices = ["0 0 0", "1 0 0", "0.5 1 0", "0.5 0.5 1"];
+		const faces = [0, 1, 2, 0, 1, 3, 0, 2, 3, 1, 2, 3].map((i) => `vertex ${vertices[i]}`).join("\n");
+		const stl = `solid badge\n${faces}\nendsolid badge`;
+		window.pine.call = async (method, url, body) => {
+			if (!url.startsWith("/agents/main/view/output?")) return call(method, url, body);
+			const q = new URLSearchParams(url.split("?")[1]);
+			const file = q.get("path") ?? "";
+			if (file.endsWith(".3mf")) return { ok: false, status: 404, data: { error: "File missing or access denied." } };
+			return { ok: true, status: 200, data: { path: `/project/${file}`, view: file, size: stl.length, ...(q.has("preview") ? { base64: btoa(stl) } : {}) } };
+		};
+		return () => void (window.pine.call = call);
+	},
+};
+
 export const Disclosures: Story = {
 	args: {
 		text: [
