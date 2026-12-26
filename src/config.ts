@@ -525,7 +525,7 @@ export interface PineConfig {
 	logLevel: LogLevel;
 	main?: string;
 	/** `mode`: for every agent that names none. Not set: auto (unattended untrusted runs always stay sandboxed in safe mode). */
-	defaults: { model?: string; /** The model that judges whether a goal is met, as "provider/id". Not set: the agent's own. */ judge?: string; /** The model that checks a swarm's answer, as "provider/id". Not set: the agent's own. */ checker?: string; /** Agents introduce themselves in their answer to the first message their owner writes to them. */ introduce: boolean; /** Agents append a short predicted follow-up reply (`<pine-next>`) shown as ghost text in the composer. */ replySuggestions: boolean; /** Load standard read-only skills from ~/.agents/skills and opened project folders (.agents/skills, .claude/skills). */ standardSkills: boolean; /** Which browser the agents use in the owner's conversations: pine's own, or the owner's own (Chrome, Brave, Edge) whenever it runs with pine's extension. Not set: pine's own. */ browser?: "chrome"; /** The engine web search uses when an agent names none (src/search.ts). Not set: Brave where pine has its key, else Keenable where it has its key, else DuckDuckGo. */ search?: "brave" | "keenable" | "duckduckgo"; subagentWait: SubagentWait; thinking: string; mode?: Mode; bashTimeoutSec: number; taskTimeoutSec: number; idleMs: number; settings: Record<string, unknown> };
+	defaults: { model?: string; /** Opt-in model for naming new conversations from the first owner message. */ titleModel?: string; /** The model that judges whether a goal is met, as "provider/id". Not set: the agent's own. */ judge?: string; /** The model that checks a swarm's answer, as "provider/id". Not set: the agent's own. */ checker?: string; /** Agents introduce themselves in their answer to the first message their owner writes to them. */ introduce: boolean; /** Agents append a short predicted follow-up reply (`<pine-next>`) shown as ghost text in the composer. */ replySuggestions: boolean; /** Load standard read-only skills from ~/.agents/skills and opened project folders (.agents/skills, .claude/skills). */ standardSkills: boolean; /** Which browser the agents use in the owner's conversations: pine's own, or the owner's own (Chrome, Brave, Edge) whenever it runs with pine's extension. Not set: pine's own. */ browser?: "chrome"; /** The engine web search uses when an agent names none (src/search.ts). Not set: Brave where pine has its key, else Keenable where it has its key, else DuckDuckGo. */ search?: "brave" | "keenable" | "duckduckgo"; subagentWait: SubagentWait; thinking: string; mode?: Mode; bashTimeoutSec: number; taskTimeoutSec: number; idleMs: number; settings: Record<string, unknown> };
 	limits: {
 		maxConcurrentRuns: number;
 		/**
@@ -946,6 +946,8 @@ export const SERVER_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$/;
 export const modelLimit = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= MAX_MODEL_RUNS;
 /** A model's whole name: its server or provider, a "/", and its id as the server names it. */
 export const MODEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,60}\/[A-Za-z0-9._:@/+=,()[\]-]{1,160}$/;
+/** Automatic titles require an explicit chat model, never an external agent program. */
+export const titleModelRef = (ref: unknown): ref is string => typeof ref === "string" && MODEL_KEY.test(ref) && !ref.startsWith("acp-");
 /** `limits.models` as it is used: only what is a model's name and a number that can be one. (What is wrong with the rest, `problems` says.) */
 /** Whether a model provider id is hidden from model pickers and listings. */
 export const isProviderHidden = (cfg: Pick<PineConfig, "providers">, provider: string): boolean => cfg.providers.hidden.includes(provider);
@@ -1059,6 +1061,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		main: raw.main,
 		defaults: {
 			model: d.model,
+			titleModel: titleModelRef(d.titleModel) ? d.titleModel : undefined,
 			judge: typeof d.judge === "string" && d.judge ? d.judge : undefined,
 			checker: typeof d.checker === "string" && d.checker ? d.checker : undefined,
 			introduce: d.introduce !== false,
@@ -1149,6 +1152,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 	if (d.subagentWait !== undefined && !SUBAGENT_WAITS.includes(d.subagentWait)) problems.push(`pine.json: defaults.subagentWait is one of ${SUBAGENT_WAITS.join(", ")}`);
 	if (d.standardSkills !== undefined && typeof d.standardSkills !== "boolean") problems.push("pine.json: defaults.standardSkills is true or false");
 	if (d.replySuggestions !== undefined && typeof d.replySuggestions !== "boolean") problems.push("pine.json: defaults.replySuggestions is true or false");
+	if (d.titleModel !== undefined && !cfg.defaults.titleModel) problems.push("pine.json: defaults.titleModel names a chat model as provider/model-id, not an ACP program");
 	if (d.judge !== undefined && !/^[^/\s]+\/\S+$/.test(String(d.judge))) problems.push("pine.json: defaults.judge names a model as provider/model-id");
 	if (l.models !== undefined && (typeof l.models !== "object" || !l.models || Array.isArray(l.models) || Object.entries(l.models).some(([name, n]) => !MODEL_KEY.test(name) || !modelLimit(n)))) problems.push(`pine.json: limits.models gives a model (as provider/model-id) the number of runs it takes at a time, a whole number from 1 to ${MAX_MODEL_RUNS}: { "local/qwen3-coder": 2 }`);
 	if (d.checker !== undefined && !/^[^/\s]+\/\S+$/.test(String(d.checker))) problems.push("pine.json: defaults.checker names a model as provider/model-id");

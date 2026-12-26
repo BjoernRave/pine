@@ -4136,7 +4136,7 @@ export class PineTui {
 			if (!this.tabs.length) await this.openTab(agent, "main");
 			else if (showing.includes(this.active)) this.activate(this.tabs[0]);
 			if (showing.length) this.saveTabs();
-		} else if (p.change === "pin") void this.refreshPins();
+		} else if (p.change === "pin" || p.change === "title") void this.refreshPins();
 		// Its folder was changed, or a worktree made or discarded, in another UI: the bar says where it works now.
 		else if (p.change === "folder" && showing.length) await this.followWorktree(showing[0]);
 		else if (p.change === "model" && showing.length) {

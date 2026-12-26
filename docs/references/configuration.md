@@ -73,6 +73,7 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 | `defaults.model` | unset | Default `provider/model-id` for agents without `model`. First connected model sets it in a new home ([operations.md](operations.md)). |
 | `defaults.thinking` | `medium` | Reasoning level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Ignored by non-reasoning models. |
 | `defaults.mode` | unset | Default mode for owner conversations: `auto`, `safe`, `manual`, `bypass`, `plan`. Unset: `auto` for all agents. Unattended untrusted (`~u`) runs always use `safe`. |
+| `defaults.titleModel` | unset (off) | Optional direct chat model (`provider/model-id`, including local servers) for [automatic conversation titles](desktop.md). Selecting it authorizes sending up to 1,000 characters of the first message in new, unnamed private conversations across all agents to that provider. No tools, history or attachments. Unset to disable. Owner only; not available through `set_setting`. |
 | `defaults.judge` | unset | Goal-mode judge model (`provider/model-id`); unset uses the agent's model ([agents.md](agents.md)). |
 | `defaults.checker` | unset | Swarm answer-checker model (`provider/model-id`); unset uses the agent's model. `/swarm` fails if missing ([boards.md](boards.md)). |
 | `defaults.introduce` | `true` | Each agent introduces itself once in its first reply to you ([agents.md](agents.md)). |

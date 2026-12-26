@@ -5,7 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { browserPlaces } from "../src/browser-build.ts";
-import { loadConfig } from "../src/config.ts";
+import { checkSetting } from "../src/admin.ts";
+import { loadConfig, type PineConfig } from "../src/config.ts";
+import { readTitle, titleCandidate, titleContext, titleModelAllowed } from "../src/titles.ts";
 import { Logins } from "../src/owner.ts";
 import { sandboxAvailable } from "../src/security.ts";
 import { diffOf, git, MAX_EDIT, putInto } from "../src/workspace-view.ts";
@@ -13,6 +15,41 @@ import { assertPrivate, type Harness, harness, until } from "./support/harness.t
 
 // What the owner does to pine's setup through the control API (src/owner.ts): the same things
 // the main agent does by tool, without the question, because the token is the owner.
+
+test("automatic titles require an owner-selected direct chat model, never a tool, program or router", () => {
+	const cfg = { defaults: {} } as PineConfig;
+	const key = "defaults.titleModel";
+	const ref = "local/small";
+	assert.throws(() => checkSetting(cfg, key, ref, [ref])); // set_setting, even in bypass
+	assert.throws(() => checkSetting(cfg, key, ref, [], true));
+	assert.throws(() => checkSetting(cfg, key, "acp-helper/default", ["acp-helper/default"], true));
+	assert.equal(checkSetting(cfg, key, ref, [ref], true).value, ref);
+	assert.equal(checkSetting(cfg, key, "default", [], true).value, undefined);
+	const model = { provider: "local", id: "small", api: "openai-completions" };
+	assert.ok(titleModelAllowed(ref, model));
+	for (const change of [{ provider: "other" }, { id: "other" }, { api: "pi-virtual" }, { api: "pine-acp" }, { type: "image" }]) {
+		assert.equal(titleModelAllowed(ref, { ...model, ...change }), false);
+	}
+});
+
+test("title calls contain only bounded owner text and return plain display text", () => {
+	const task = { session: "s1234567", kind: "prompt", depth: 0, meta: { trust: "owner" } } as const;
+	assert.ok(titleCandidate(task));
+	for (const session of ["billing", "main~u", "_t1", "s1234567-branch"]) assert.equal(titleCandidate({ ...task, session }), false);
+	assert.equal(titleCandidate({ ...task, meta: { trust: "untrusted" } }), false);
+	assert.equal(titleCandidate({ ...task, depth: 1 }), false);
+	assert.equal(titleCandidate({ ...task, kind: "event" }), false);
+	assert.equal(titleCandidate({ ...task, meta: { ...task.meta, tainted: "mail" } }), false);
+	const typed = "a".repeat(1000);
+	const context = titleContext(`${typed}not sent`, 0)!;
+	assert.equal(context.tools, undefined);
+	assert.deepEqual(context.messages, [{ role: "user", content: [{ type: "text", text: typed }], timestamp: 0 }]);
+	assert.equal(titleContext("[files attached by your owner, saved in your workspace: private.txt]", 0), undefined);
+	const read = (text: string) => readTitle({ stopReason: "stop", content: [{ type: "text", text }] });
+	assert.equal(read("“Café menu”"), "Café menu");
+	for (const text of ["\u001b[31mred", "two\nlines", "<tool>run</tool>", "x".repeat(90), "NO_REPLY"]) assert.equal(read(text), undefined);
+	assert.equal(readTitle({ stopReason: "error", content: [{ type: "text", text: "partial" }] }), undefined);
+});
 
 const api = (h: Harness) => {
 	const base = `http://127.0.0.1:${h.pine.http!.port}`;

@@ -10,8 +10,9 @@ import { ACP_API } from "./acp.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { addRoute, applyAgentChange, replaceRoute, applyModelLimit, applySetting, checkModelLimit, checkRoute, checkSetting, clearBrokenMainModel, dropRoute, type ModelPlan, planModelAdd, planModelChange, planModelRemove, type RouteInput, setProviderHidden, SETTINGS, settleModel } from "./admin.ts";
+import { addRoute, applyAgentChange, replaceRoute, applyModelLimit, applySetting, checkModelLimit, checkRoute, checkSetting, clearBrokenMainModel, dropRoute, type ModelPlan, planModelAdd, planModelChange, planModelRemove, type RouteInput, setProviderHidden, OWNER_SETTINGS, settleModel } from "./admin.ts";
 import { AGENT_TOOLS } from "./agent-admin.ts";
+import { titleModelAllowed } from "./titles.ts";
 import type { AgentManager } from "./agents.ts";
 import { browserReady } from "./browser-build.ts";
 import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, loadConfig, mainAgentId, ownText, PINE_ROOT, type PineConfig, purposeOf, SHARED_FILES, WORKSPACE_FILES } from "./config.ts";
@@ -324,7 +325,7 @@ export class OwnerApi {
 			} catch {
 				// A file that does not load says nothing about what is saved.
 			}
-			return Object.entries(SETTINGS).map(([key, s]) => {
+			return Object.entries(OWNER_SETTINGS).map(([key, s]) => {
 				const now = s.now(cfg);
 				const next = saved ? s.now(saved) : now;
 				return { key, title: s.title, about: s.about, kind: s.kind, ...(s.labels ? { labels: s.labels } : {}), now, live: s.live, ...(next !== now ? { saved: next } : {}) };
@@ -452,11 +453,13 @@ export class OwnerApi {
 
 		if (at === "settings") {
 			const key = String(body.key ?? "");
-			const available = SETTINGS[key]?.kind === "model" ? await manager.availableModels() : [];
-			const checked = checkSetting(cfg, key, body.value, available);
+			const titles = key === "defaults.titleModel";
+			const available = OWNER_SETTINGS[key]?.kind === "model" && !(titles && body.value === "default") ? await manager.availableModels() : [];
+			const checked = checkSetting(cfg, key, body.value, available, true);
+			if (titles && typeof checked.value === "string" && !titleModelAllowed(checked.value, manager.resolveModel(checked.value))) throw new Error("Choose a direct chat model for titles");
 			applySetting(cfg, checked);
 			if (checked.key === "defaults.model") clearBrokenMainModel(cfg, manager, new Set(available));
-			if (checked.setting.live) await manager.refreshSessions();
+			if (checked.setting.live && !titles) await manager.refreshSessions();
 			if (checked.key === "defaults.standardSkills") manager.lookAtSkills();
 			manager.settingChanged(checked.key);
 			this.log.info(`setting ${checked.key} set to ${checked.text} through the control API`);

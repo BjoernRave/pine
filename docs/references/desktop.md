@@ -148,6 +148,13 @@ filters persist per window separately for All agents and each single agent):
   Open a Folder…, Rename…, **Avatar…** (avatar color & 1–2 char initials), **Mute / Turn On
   Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New
   Worktree, Rename…, **Color…** (tints the folder section), Pin/Unpin.
+- **Automatic conversation titles** (off by default): In **Settings > General > Appearance >
+  Conversations**, choose a model, such as a small model on a local server. For all agents, pine
+  sends up to 1,000 characters of the first message you type in a new, unnamed private conversation
+  to that model, even if the agent uses another provider. This extra request may cost money. It runs
+  in the background without tools, history, quotes or attachments. Until it succeeds, the title is
+  the start of your message. Choosing **Off** stops new requests and leaves existing titles alone.
+  A name you give the conversation always wins.
 - **Rename in place**: Double-click a conversation row to edit its name where it stands; `Enter`
   or clicking away confirms, `Esc` keeps the old name.
 - **Active sub-agents**: Running sub-tasks (sub-agents and one-off delegated runs) nest directly
