@@ -6,6 +6,7 @@
 import crypto from "node:crypto";
 import type { Duplex } from "node:stream";
 import { HAND_BYTES, HAND_FILES, HAND_TOTAL, type HandedFile } from "./handover.ts";
+import { machineAccess } from "./machine-sidebar.ts";
 import type { Trust } from "./types.ts";
 
 export type PeerTrust = Trust; // "owner" | "untrusted"
@@ -29,6 +30,17 @@ export interface PeerRecord {
 	sshHost?: string;
 	service?: string;
 	addedAt: number;
+}
+
+/** Reopening a saved pairing must never replace its grant with owner defaults. */
+export function savedPeerGrant(raw: Partial<PeerRecord>): Pick<PeerRecord, "trust" | "agents" | "approval" | "rateLimit" | "files"> {
+	return {
+		trust: raw.trust === "owner" ? "owner" : "untrusted",
+		agents: Array.isArray(raw.agents) ? raw.agents.filter((id) => typeof id === "string") : [],
+		approval: raw.approval === "auto" ? "auto" : "ask",
+		rateLimit: typeof raw.rateLimit === "number" && Number.isSafeInteger(raw.rateLimit) && raw.rateLimit >= 0 ? raw.rateLimit : DEFAULT_PEER_RATE_LIMIT,
+		files: raw.files === true,
+	};
 }
 
 export interface PeerIdentity {
@@ -726,13 +738,14 @@ const ALLOWED_CONTROL_REQ_HEADERS = new Set(["content-type", "range", "last-even
  * and sensitive headers (bearer token is ALWAYS injected locally on loopback, never sent on wire).
  */
 export function enforceControlAccess(
-	peer: Pick<PeerRecord, "name" | "trust">,
+	peer: PeerRecord,
 	method: unknown,
 	reqPath: unknown,
 	headers?: unknown,
 ): { method: "GET" | "POST" | "HEAD"; path: string; headers: Record<string, string> } {
-	if (peer.trust !== "owner") {
-		throw new PeerError("forbidden", `control API access requires owner trust (peer "${peer.name}" is untrusted)`);
+	// An agent-only pairing must not bypass the machine gate via the existing generic proxy.
+	if (!machineAccess(peer)) {
+		throw new PeerError("forbidden", `control API access requires full owner access for peer "${peer.name}"`);
 	}
 	if (method !== "GET" && method !== "POST" && method !== "HEAD") {
 		throw new PeerError("bad_request", "control proxy only allows GET, POST, or HEAD");
@@ -740,8 +753,14 @@ export function enforceControlAccess(
 	if (typeof reqPath !== "string" || !reqPath.startsWith("/") || reqPath.startsWith("//") || reqPath.length > 4096 || /[\r\n\0]/.test(reqPath)) {
 		throw new PeerError("bad_request", "invalid control API path");
 	}
-	const pathname = reqPath.split("?", 1)[0];
-	if (pathname === "/peers/proxy" || pathname.startsWith("/peers/proxy/") || pathname === "/peers/stdio") {
+	// Match the path as fetch and the receiving daemon will see it, including dot segments.
+	let parts: string[];
+	try {
+		parts = new URL(`http://pine.local${reqPath}`).pathname.split("/").filter(Boolean).map(decodeURIComponent);
+	} catch {
+		throw new PeerError("bad_request", "invalid control API path");
+	}
+	if (parts[0] === "peers" && ["proxy", "stdio", "machine"].includes(parts[1])) {
 		throw new PeerError("forbidden", "recursive peer proxy paths are not allowed");
 	}
 	const cleanHeaders: Record<string, string> = {};

@@ -55,6 +55,8 @@ import { WhatsNew } from "@/components/whats-new";
 import { LensHeader, SidebarActivity } from "./sidebar/header.tsx";
 import { FAVORITES_RAIL_WIDTH, FavoritesRail } from "./sidebar/favorites-rail.tsx";
 import { LENS_VIEW, Title } from "./sidebar/index.tsx";
+import { AllMachines } from "./sidebar/machines.tsx";
+import { MachineConversation } from "./MachineConversation.tsx";
 import { WorkItems } from "./sidebar/work.tsx";
 import { AutomationItems } from "./sidebar/automations.tsx";
 import { ROW_ACTION } from "./sidebar/rows.tsx";
@@ -342,11 +344,15 @@ function SidebarColumnContent() {
 	return (
 		<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 			<SidebarHeader className="pt-0">
-				<LensHeader />
+				{s.allMachines ? (
+					<Button variant="ghost" size="sm" className="justify-start" onClick={() => { s.allMachines = false; s.touch(); }}>
+						<ChevronLeftIcon data-icon="inline-start" /> All machines
+					</Button>
+				) : <LensHeader />}
 			</SidebarHeader>
 			<SidebarContent ref={sideScroll}>
 				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
-					<ScrollContent><Body /></ScrollContent>
+					<ScrollContent>{s.allMachines ? <AllMachines /> : <Body />}</ScrollContent>
 				</ScrollArea>
 			</SidebarContent>
 			<SidebarFooter className="gap-0">
@@ -618,6 +624,11 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 			<DropdownMenuSeparator />
 			{/* Back to the list of machines, the one in use kept: only a bridge with no local machine offers it (the web client's). */}
 			<DropdownMenuGroup>
+				{!isPeerHost(state.host) ? (
+					<DropdownMenuCheckboxItem checked={s.allMachines} disabled={!s.opened} closeOnClick onCheckedChange={(checked) => { s.allMachines = checked; s.touch(); }}>
+						<ServerIcon />All machines
+					</DropdownMenuCheckboxItem>
+				) : null}
 				{s.canDisconnect ? <DropdownMenuItem data-slot="disconnect" onClick={() => void s.disconnect()}><UnplugIcon />Disconnect</DropdownMenuItem> : null}
 				<DropdownMenuItem onClick={() => s.openSettings("pair")}><SettingsIcon />Pair…</DropdownMenuItem>
 			</DropdownMenuGroup>
@@ -977,6 +988,8 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 					<StatusMark standing="queued" />
 				) : tab.unread ? (
 					<StatusMark standing="unread" />
+				) : tab.kind === "machine" ? (
+					<ServerIcon />
 				) : tab.kind === "live-share" ? (
 					s.liveShareJoining.has(tab.liveShareId ?? tab.session) ? <Spinner className="size-3.5 text-info" /> : <RadioIcon className="size-3.5 text-info" />
 				) : tab.kind === "events" ? (
@@ -992,7 +1005,7 @@ function TabFace({ item, trackVisibility = false }: { item: string; trackVisibil
 				) : null}
 			</span>
 			<span data-slot="tab-name" className={cn("flex-1 truncate", tab?.preview && "italic")}>
-				{pane ? <PaneLabel which={pane} /> : tab!.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab!.liveShareId ?? tab!.session); return rs ? `${rs.hostName} · ${rs.title}` : tab!.agent; })() : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
+				{pane ? <PaneLabel which={pane} /> : tab!.kind === "machine" ? tab!.machineLabel : tab!.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab!.liveShareId ?? tab!.session); return rs ? `${rs.hostName} · ${rs.title}` : tab!.agent; })() : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : !s.hasTitle(tab!.agent, tab!.session) ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
 			</span>
 			{isLiveChat ? <RadioIcon data-slot="tab-live" aria-label="Live shared conversation" className="size-3! shrink-0 text-info" /> : null}
 		</>
@@ -1094,7 +1107,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					onClick={() => s.front(item)}
 					onDoubleClick={() => tab && s.keepTab(tab)}
 					onAuxClick={(e) => e.button === 1 && close()}
-					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
+					title={hoverPreview ? undefined : tab ? (tab.kind === "machine" ? tab.machineLabel : tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
 					<TabFace item={item} trackVisibility />
 					{kept ? <StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" /> : null}
@@ -1426,6 +1439,7 @@ function tabLabel(item: string): string {
 	if (tab.kind === "files") return "Files";
 	if (tab.kind === "settings") return "Settings";
 	if (tab.kind === "task") return `${tab.agent} #${tab.task}`;
+	if (tab.kind === "machine") return tab.machineLabel ?? tab.agent;
 	if (tab.kind === "live-share") {
 		const rs = s.remoteShareOf(tab.liveShareId ?? tab.session);
 		return rs ? `${rs.hostName} · ${rs.title}` : tab.agent;
@@ -1757,7 +1771,7 @@ function Body({ item }: { item: string }) {
 	if (!tab) return <NoTab />;
 	return (
 		<TabBoundary key={tab.id} what={tab.kind === "chat" ? `conversation` : tab.kind} close={() => s.closeTab(tab)}>
-			{tab.kind === "settings" ? <Settings /> : tab.kind === "manual" ? <Manual /> : tab.kind === "files" ? <HomeFiles /> : tab.kind === "events" ? <Events tab={tab} /> : tab.kind === "live-share" ? <LiveShareTab tab={tab} /> : <Conversation key={tab.id} tab={tab} />}
+			{tab.kind === "settings" ? <Settings /> : tab.kind === "manual" ? <Manual /> : tab.kind === "files" ? <HomeFiles /> : tab.kind === "events" ? <Events tab={tab} /> : tab.kind === "machine" ? <MachineConversation key={tab.id} tab={tab} /> : tab.kind === "live-share" ? <LiveShareTab tab={tab} /> : <Conversation key={tab.id} tab={tab} />}
 		</TabBoundary>
 	);
 }
@@ -2718,7 +2732,7 @@ function OwnerApp() {
 	const ready = (s.service.status === "ready" || s.reconnectingInPlace) && s.agents.length > 0 && s.opened;
 	const showWorkspace = ready || s.connecting;
 	const tab = s.active;
-	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab.liveShareId ?? tab.session); return rs ? `${rs.hostName} · ${rs.title}` : tab.agent; })() : tab.kind === "peer-chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
+	const tabLabel = !ready || !tab ? undefined : tab.kind === "machine" ? tab.machineLabel : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.kind === "live-share" ? (() => { const rs = s.remoteShareOf(tab.liveShareId ?? tab.session); return rs ? `${rs.hostName} · ${rs.title}` : tab.agent; })() : tab.kind === "peer-chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
 	const envLabel = s.remote ?? (isLocalHome(s.service.host) ? (s.service.status === "ready" ? s.service.label : s.nameOf(s.service.host!)) : undefined);
 	const windowTitle = [tabLabel, envLabel, "Pine"].filter(Boolean).join(" — ");
 	useEffect(() => {

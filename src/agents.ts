@@ -4593,7 +4593,7 @@ export class AgentManager {
 	 * An agent's conversations: pinned ones first, then the most recently used. `expires` is when
 	 * one is removed by itself if nothing more is said in it; one without it stays.
 	 */
-	conversations(agentId: string, opts?: { ephemeral?: boolean }): Array<{ session: string; name?: string; topic?: string; tasks: number; last: number; pinned: boolean; zone?: string; archived?: number; open: boolean; working: boolean; outside?: string; expires?: number; folder?: string; repo?: boolean; model?: string; thinking?: string; mode?: Mode; branch?: { from: string; at?: number }; worktree?: { branch: string; base: string; path: string; repo: string } }> {
+	conversations(agentId: string, opts?: { ephemeral?: boolean; replies?: boolean }): Array<{ session: string; name?: string; topic?: string; tasks: number; last: number; lastReply?: number; pinned: boolean; zone?: string; archived?: number; open: boolean; working: boolean; outside?: string; expires?: number; folder?: string; repo?: boolean; model?: string; thinking?: string; mode?: Mode; branch?: { from: string; at?: number }; worktree?: { branch: string; base: string; path: string; repo: string } }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const pinned = new Set(this.pinned());
@@ -4674,7 +4674,7 @@ export class AgentManager {
 			return this.lives.get(`${agentId}:${session}`)?.tainted ?? taintsMap.get(session) ?? undefined;
 		};
 
-		const list = this.tasks.sessions(agentId)
+		const list = this.tasks.sessions(agentId, opts?.replies)
 			.filter((s) => !isInternalRoomSession(s.session))
 			.map((s) => {
 			const untrusted = s.session.endsWith("~u");
@@ -4702,7 +4702,7 @@ export class AgentManager {
 			const worktree = untrusted ? undefined : worktreeBrief(worktreesMap.get(baseKey) ?? undefined);
 			const repo = !untrusted && (Boolean(worktree) || isRepo(folder));
 			const branch = untrusted ? undefined : (branchesMap.get(baseKey) ?? undefined);
-			return { session: s.session, tasks: s.tasks, last: s.last, ...(name ? { name } : {}), ...(topic ? { topic } : {}), pinned: isPinned, ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: isOpen, working, outside: outsideFor(s.session), expires, folder, ...(repo ? { repo: true } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(mode ? { mode } : {}), branch, worktree };
+			return { session: s.session, tasks: s.tasks, last: s.last, ...(s.lastReply ? { lastReply: s.lastReply } : {}), ...(name ? { name } : {}), ...(topic ? { topic } : {}), pinned: isPinned, ...(zone ? { zone } : {}), ...(archivedAt !== undefined ? { archived: archivedAt } : {}), open: isOpen, working, outside: outsideFor(s.session), expires, folder, ...(repo ? { repo: true } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(mode ? { mode } : {}), branch, worktree };
 		});
 		// An untouched "main" conversation with a user-set name, pin, zone, archive, model, reasoning or mode still appears so UIs keep that state across reloads.
 		if (!list.some((s) => s.session === "main")) {

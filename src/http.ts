@@ -56,6 +56,9 @@ import type { ShareManager } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
 import { extractMentionedHandles, isShareRole, matchRoomAgent, parseAddressedMention, type PromptTarget } from "./live-links.ts";
 import { PeerError } from "./peer-protocol.ts";
+import { type MachineQuery, machineSession } from "./machine-view.ts";
+import type { MachineHistory, MachineView } from "./machine-sidebar.ts";
+import { silent } from "./silent.ts";
 import type { PushService } from "./push.ts";
 import { pineVersion } from "./service.ts";
 import { readQuotes } from "./quotes.ts";
@@ -352,6 +355,25 @@ export class HttpServer {
 			const auth = req.headers.authorization ?? "";
 			if (!auth.startsWith("Bearer ") || !timingSafeEqual(auth.slice(7), this.token)) throw new HttpError(401, "missing or wrong bearer token");
 
+			if (url.pathname === "/peers/machine") {
+				if (!this.peers) throw new HttpError(404, "peers unavailable");
+				const q = url.searchParams;
+				const agent = q.get("agent") ?? "", session = q.get("session") ?? "";
+				let query: MachineQuery;
+				if (method === "GET") {
+					query = q.has("agent") || q.has("session") ? { op: "history", agent, session, before: q.has("before") ? Number(q.get("before")) : undefined } : { op: "list" };
+				} else if (method === "POST") {
+					const body = await this.json(req) as { prompt?: unknown };
+					if (typeof body?.prompt !== "string") throw new HttpError(400, "prompt required");
+					query = { op: "send", agent, session, prompt: body.prompt };
+				} else throw new HttpError(405, "method not allowed");
+				const gone = new AbortController();
+				res.once("close", () => { if (!res.writableEnded) gone.abort(); });
+				const signal = AbortSignal.any([gone.signal, AbortSignal.timeout(15_000)]);
+				const out = await this.peers.machineView(q.get("peer") ?? "", q.get("id") ?? "", query, signal);
+				return send(out.status, out.data);
+			}
+
 			// Owner-authenticated Control API proxy over a paired peer's PeerChannel (`/peers/proxy/<name>/...`).
 			if (parts[0] === "peers" && parts[1] === "proxy" && parts.length >= 3) {
 				if (!this.peers) throw new HttpError(404, "peers unavailable");
@@ -484,6 +506,23 @@ export class HttpServer {
 				if (url.pathname === "/sources") return send(200, this.sources?.list() ?? []);
 				if (url.pathname === "/ui/tabs") return send(200, this.manager.uiTabsWithTitles());
 				if (url.pathname === "/ui/sidebar") return send(200, this.manager.uiSidebar());
+				if (url.pathname === "/ui/machine") return send(200, this.machineOverview());
+				if (url.pathname === "/ui/machine/history") {
+					const agent = q.get("agent") ?? "", session = q.get("session") ?? "";
+					this.requireConversation(agent, session);
+					const page = this.tasks.list({ agent, session, before: num("before"), limit: 41, turnsOnly: true });
+					const history: MachineHistory = {
+						working: this.tasks.list({ agent, session, status: "running", limit: 1 }).length > 0,
+						shared: Boolean(this.shares?.hasGrants(agent, session)),
+						approvals: this.approvals.pending().filter((p) => (p.of ?? p.agent) === agent && p.session === session).length,
+						before: page.length > 40 ? page[39].id : undefined,
+						turns: page.slice(0, 40).reverse().map((t) => ({
+							id: t.id, kind: t.kind, status: t.status, prompt: t.meta.body ?? t.prompt,
+							result: t.meta.steered !== undefined || silent(t.result) ? undefined : t.result, error: t.error,
+						})),
+					};
+					return send(200, history);
+				}
 				if (url.pathname === "/ui/push/info") {
 					if (!this.push) throw new HttpError(404, "push unavailable");
 					return send(200, this.push.info());
@@ -779,6 +818,11 @@ export class HttpServer {
 				// A message may be files, quotes, conversation references, or design chips that contribute prompt text.
 				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length && !references?.length && !(designChips?.length && formatDesignRefsNote(designChips)) && !(Array.isArray(body.attachments) && body.attachments.length))) throw new HttpError(400, "prompt required");
 				const sessionName = typeof body.session === "string" && body.session ? body.session : "main";
+				if (url.searchParams.get("existing") === "1") {
+					this.requireConversation(parts[1], sessionName);
+					// A guest may have joined since the owner opened this remote tab. Never publish to a room by surprise.
+					if (this.shares?.hasGrants(parts[1], sessionName)) throw new HttpError(409, "open shared conversations on the host to send messages");
+				}
 				let target: PromptTarget | undefined;
 				if (body.target && typeof body.target === "object") {
 					const t = body.target as Record<string, unknown>;
@@ -2009,6 +2053,33 @@ export class HttpServer {
 			if (status === 500) this.log.error("http request failed", e);
 			send(status, { error: status === 500 ? "internal error" : errText(e) });
 		}
+	}
+
+	private requireConversation(agent: string, session: string): void {
+		// Use the session index on every refresh. Only a configured but untouched main can exist without tasks.
+		if (Object.hasOwn(this.cfg.agents, agent) && machineSession(session) && (this.tasks.hasSession(agent, session) ||
+			(session === "main" && this.manager.conversations(agent).some((c) => c.session === session)))) return;
+		throw new HttpError(404, "conversation no longer available");
+	}
+
+	/** The overview never carries transcripts, approval details, workspace paths or automation payloads. */
+	private machineOverview(): MachineView {
+		const pending = this.approvals.pending();
+		return {
+			agents: Object.keys(this.cfg.agents).map((id) => ({
+				id,
+				conversations: this.manager.conversations(id, { replies: true }).filter((c) => machineSession(c.session)).map((c) => ({
+					session: c.session, title: c.name || c.topic || c.session, working: c.working, archived: c.archived !== undefined, lastReply: c.lastReply,
+					approvals: pending.filter((p) => (p.of ?? p.agent) === id && p.session === c.session).length,
+				})),
+			})),
+			automations: [
+				...(this.sources?.list() ?? []).map(({ name, scope }) => ({ kind: "source" as const, name, scope })),
+				...(this.schedules?.list() ?? []).map(({ name, scope }) => ({ kind: "schedule" as const, name, scope })),
+				...this.cfg.routes.map(({ name, of }) => ({ kind: "route" as const, name, scope: of })),
+			],
+			approvals: pending.length,
+		};
 	}
 
 	private async reloadAcp<T>(id: string, onError: (e: unknown) => T) {

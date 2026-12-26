@@ -13,6 +13,7 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import { type AgentConfig, mainAgentId, matchRemoteDelegate, type PineConfig, purposeOf, validPeerName } from "./config.ts";
 import type { HandedFile } from "./handover.ts";
+import { machineControlRequest, type MachineQuery, requireMachineOwner, validMachineReply } from "./machine-view.ts";
 import {
 	type CreatedInvite,
 	DEFAULT_MEET_SERVICE,
@@ -51,6 +52,7 @@ import {
 	type PeerTrust,
 	RateLimiter,
 	type RemoteAgentInfo,
+	savedPeerGrant,
 } from "./peer-protocol.ts";
 import {
 	dialSshPeer,
@@ -444,6 +446,7 @@ export class PeerManager {
 	private peers = new Map<string, PeerRecord>();
 	private byPeerId = new Map<string, PeerRecord>();
 	private channels = new Map<string, PeerChannel>();
+	private channelIds = new WeakMap<PeerChannel, string>();
 	private ephemeralChannels = new Map<PeerChannel, PeerRecord>();
 	private catalogs = new Map<string, RemoteAgentInfo[]>();
 	private invites: InviteStore;
@@ -576,17 +579,11 @@ export class PeerManager {
 			if (!Array.isArray(raw)) return;
 			for (const item of raw) {
 				if (!item || typeof item !== "object" || !validPeerName(item.name)) continue;
-				const trust: PeerTrust = "owner";
-				const d = defaultsForTrust(trust);
 				const rec: PeerRecord = {
 					name: item.name,
 					peerId: typeof item.peerId === "string" ? item.peerId : "",
 					publicKey: typeof item.publicKey === "string" ? item.publicKey : "",
-					trust,
-					agents: d.agents,
-					approval: d.approval,
-					rateLimit: d.rateLimit,
-					files: d.files,
+					...savedPeerGrant(item),
 					transport: item.transport === "ssh" ? "ssh" : "webrtc",
 					...(typeof item.sshHost === "string" && item.sshHost ? { sshHost: item.sshHost } : {}),
 					...(typeof item.service === "string" && item.service
@@ -850,7 +847,7 @@ export class PeerManager {
 		this.peers.set(rec.name, rec);
 		this.byPeerId.set(rec.peerId, rec);
 		this.savePeers();
-		this.attachChannel(rec, stream, auth.reader);
+		this.attachChannel(rec, stream, auth.reader, auth.peerId);
 		await this.refreshCatalog(rec.name);
 		this.emitChanged();
 		return this.list().find((p) => p.name === rec.name)!;
@@ -946,7 +943,7 @@ export class PeerManager {
 		this.peers.set(rec.name, rec);
 		this.byPeerId.set(rec.peerId, rec);
 		this.savePeers();
-		this.attachChannel(rec, stream, auth.reader);
+		this.attachChannel(rec, stream, auth.reader, auth.peerId);
 		await this.refreshCatalog(rec.name);
 		this.emitChanged();
 		return this.list().find((p) => p.name === rec.name)!;
@@ -1169,7 +1166,7 @@ export class PeerManager {
 			this.byPeerId.set(rec.peerId, rec);
 			this.savePeers();
 			this.lanOutgoing.delete(opts.peerId);
-			this.attachChannel(rec, stream, auth.reader);
+			this.attachChannel(rec, stream, auth.reader, auth.peerId);
 			await this.refreshCatalog(rec.name);
 			this.emitChanged();
 			return { peer: this.list().find((p) => p.name === rec.name)!, code: sasCode };
@@ -1243,7 +1240,7 @@ export class PeerManager {
 	/** Accept an incoming stream from either WebRTC `/meet/host` or loopback SSH `/peers/stdio`. */
 	async acceptStream(stream: Duplex, opts: { sshOwner: boolean; lanNonce?: string }): Promise<void> {
 		try {
-			type Accepted = { kind: "peer"; peer: PeerRecord } | { kind: "share"; pending: PendingGuestAuth };
+			type Accepted = { kind: "peer"; peer: PeerRecord; sshOwner?: boolean } | { kind: "share"; pending: PendingGuestAuth };
 			const auth = await authenticateChannel<Accepted>(stream, this.identity, async (remote) => {
 				// 0. Conversation share guest: strictly isolated from PeerRecords and owner channels.
 				if (remote.purpose === "share") {
@@ -1327,6 +1324,7 @@ export class PeerManager {
 				if (opts.sshOwner) {
 					return {
 						kind: "peer",
+						sshOwner: true,
 						peer: {
 							name: `ssh-${remote.peerId.slice(0, 6)}`,
 							peerId: remote.peerId,
@@ -1351,7 +1349,11 @@ export class PeerManager {
 				return;
 			}
 			const peer = auth.meta.peer;
-			this.attachChannel(peer, stream, auth.reader);
+			// A pairing removed during authentication must never become an ephemeral SSH owner.
+			if (auth.meta.sshOwner ? this.peers.has(peer.name) || this.byPeerId.has(auth.peerId) : this.peers.get(peer.name) !== peer) {
+				throw new PeerError("forbidden", "machine pairing changed");
+			}
+			this.attachChannel(peer, stream, auth.reader, auth.peerId);
 			if (this.peers.has(peer.name)) {
 				void this.refreshCatalog(peer.name).catch(() => {});
 			}
@@ -1366,7 +1368,7 @@ export class PeerManager {
 		this.controlTarget = target;
 	}
 
-	private attachChannel(peer: PeerRecord, stream: Duplex, reader: import("./peer-protocol.ts").FrameReader): PeerChannel {
+	private attachChannel(peer: PeerRecord, stream: Duplex, reader: import("./peer-protocol.ts").FrameReader, authenticatedId: string): PeerChannel {
 		const existing = this.channels.get(peer.name);
 		if (existing && !existing.isClosed) existing.close();
 
@@ -1379,8 +1381,8 @@ export class PeerManager {
 			reader,
 			async (method, params, signal) => {
 				// Always re-read live peer record (except ephemeral SSH-owner sessions) so updates/revocations apply immediately.
-				const current = this.peers.get(peer.name) ?? (peer.transport === "ssh" && peer.trust === "owner" ? peer : undefined);
-				if (!current) {
+				const current = this.ephemeralChannels.get(channel) ?? this.peers.get(peer.name);
+				if (!current || current !== peer || current.peerId !== authenticatedId) {
 					channel.close();
 					throw new PeerError("forbidden", "peer has been revoked");
 				}
@@ -1409,8 +1411,9 @@ export class PeerManager {
 					};
 					return info;
 				}
-				if (method === "control.http") {
-					const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				if (method === "control.http" || method === "machine.view") {
+					if (method === "machine.view") requireMachineOwner(current, authenticatedId, peer.peerId);
+					const p = method === "machine.view" ? machineControlRequest(params) : params && typeof params === "object" ? (params as Record<string, unknown>) : {};
 					const checked = enforceControlAccess(current, p.method, p.path, p.headers);
 					const target = this.controlTarget;
 					if (!target) throw new PeerError("offline", "control API is not running on this peer");
@@ -1436,6 +1439,7 @@ export class PeerManager {
 						if (ALLOWED_CONTROL_RES_HEADERS.has(lower)) outHeaders[lower] = v;
 					}
 					const buf = checked.method === "HEAD" ? Buffer.alloc(0) : Buffer.from(await res.arrayBuffer());
+					if (method === "machine.view") requireMachineOwner(this.ephemeralChannels.get(channel) ?? this.peers.get(peer.name), authenticatedId, peer.peerId);
 					if (checked.method === "HEAD") void res.body?.cancel().catch(() => {});
 					if (buf.length > MAX_CONTROL_BODY_BYTES) {
 						throw new PeerError("bad_request", "control response body too large");
@@ -1661,6 +1665,7 @@ export class PeerManager {
 			},
 		);
 
+		this.channelIds.set(channel, authenticatedId);
 		this.clientSseByChannel.set(channel, clientSse);
 		channel.onClose(() => {
 			for (const entry of serverHttp.values()) {
@@ -1744,11 +1749,11 @@ export class PeerManager {
 					if (peer.peerId && remote.peerId !== peer.peerId) return undefined;
 					return peer;
 				});
-				if (this.stopped || !this.peers.has(peerName)) {
+				if (this.stopped || this.peers.get(peerName) !== peer) {
 					stream.destroy();
 					throw new PeerError("offline", `peer "${peerName}" is no longer active`);
 				}
-				const channel = this.attachChannel(peer, stream, auth.reader);
+				const channel = this.attachChannel(peer, stream, auth.reader, auth.peerId);
 				return { peer, channel };
 			} catch (err) {
 				stream.destroy();
@@ -1801,6 +1806,24 @@ export class PeerManager {
 		const files = res?.files?.length ? (peer.files ? decodeWireFiles(res.files) : []) : [];
 		const session = typeof res?.session === "string" && res.session ? res.session : undefined;
 		return { answer, files, ...(session ? { session } : {}) };
+	}
+
+	/** Use the existing authenticated connection only. Never dial, queue offline sends, or follow a reused alias. */
+	async machineView(name: string, expected: string, query: MachineQuery, signal: AbortSignal): Promise<{ status: number; data: unknown }> {
+		const channel = this.channels.get(name);
+		if (!channel || channel.isClosed) throw new PeerError("offline", "machine is offline");
+		const check = () => requireMachineOwner(this.peers.get(name), this.channelIds.get(channel), expected);
+		check();
+		const response = await channel.call<ControlHttpResponse>("machine.view", query, signal);
+		check();
+		if (this.channels.get(name) !== channel || channel.isClosed) throw new PeerError("offline", "machine unavailable");
+		if ([400, 403, 404, 409].includes(response?.status)) return { status: response.status, data: { error: "machine operation refused" } };
+		if (response?.status !== (query.op === "send" ? 202 : 200) || typeof response.bodyBase64 !== "string") throw new PeerError("offline", "machine unavailable");
+		try {
+			const data: unknown = JSON.parse(Buffer.from(response.bodyBase64, "base64").toString("utf8"));
+			if (validMachineReply(query.op, data)) return { status: response.status, data };
+		} catch { /* malformed peer reply */ }
+		throw new PeerError("offline", "invalid machine response");
 	}
 
 	/** Fetch basic daemon metadata (`home`, `version`) from a peer that grants us owner trust. */

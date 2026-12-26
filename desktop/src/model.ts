@@ -6,9 +6,10 @@
 // (`touch`). A conversation gets a hundred events a second while a model writes; copying its
 // list for each would be the slowest thing the app does.
 import type { ToolCallsMode } from "./work-runs.ts";
+import { machineAccess } from "../../src/machine-sidebar.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, ApiError, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type ConversationShareSummary, type CreatedShareInvite, type DirectPeerChatSummary, type DirectPeerMessage, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type MachineTarget, type PeerLanOutgoing, type PeerLanRequest, type PeersStatus, type RemoteShareSummary, type RemoteTargetEntry, type RepoBranches, type RestoredAttachment, type ShareRole, type SwarmInfo, type UiSidebar, type Zone, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval, matchesAttentionFilter } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type GuestShareSnapshot, type GuestShareStreamEvent, type IncomingShare, type NotificationTap, type NotifyOptions, type Prefs, type PushStatus, type ServiceState, type ShareSupport, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
@@ -534,7 +535,13 @@ export interface ComputerUseState {
 export class Tab extends Model {
 	id = uid();
 	readonly createdAt = Date.now();
-	kind: "chat" | "peer-chat" | "live-share" | "task" | "events" | "settings" | "manual" | "files";
+	kind: "chat" | "peer-chat" | "machine" | "live-share" | "task" | "events" | "settings" | "manual" | "files";
+	/** In-memory owner tab. Its keys, draft and calls never belong to the window's daemon. */
+	machine?: MachineTarget & { title: string; draft: string; sending?: boolean; failed?: boolean };
+	get machineLabel(): string | undefined {
+		const m = this.machine;
+		return m && `${m.peer} · ${m.agent} · ${m.title}`;
+	}
 	agent: string;
 	session: string;
 	/** Remote live share id when `kind === "live-share"`. */
@@ -726,6 +733,7 @@ export class Tab extends Model {
 	}
 
 	get key(): string {
+		if (this.machine) return `machine:${this.machine.id}:${this.machine.agent}:${this.machine.session}`;
 		return this.kind === "chat" || this.kind === "peer-chat" ? `${this.agent}:${this.session}` : this.kind === "live-share" ? `live:${this.liveShareId ?? this.session}` : this.kind === "task" ? `task:${this.task}` : this.kind;
 	}
 
@@ -1070,6 +1078,11 @@ export class Store extends Model {
 	agents: AgentInfo[] = [];
 	/** Paired peers status & cached remote agents (`<agent>@<peer>`) for Settings > Peers and AgentPicker. */
 	peersStatus?: PeersStatus;
+	allMachines = false;
+	/** Explicit opt-in for each pairing, never inherited by a new machine with the same alias. */
+	machineConsent = new Map<string, number>();
+	/** Reply watermarks per machine for this window. First contact establishes a baseline, not a backlog. */
+	machineRead = new Map<string, Map<string, number>>();
 	peerAgents: RemoteTargetEntry[] = [];
 	peerChats: DirectPeerChatSummary[] = [];
 	peerLanRequests: PeerLanRequest[] = [];
@@ -2813,6 +2826,9 @@ export class Store extends Model {
 		this.machinesChosen = undefined;
 		this.agents = [];
 		this.peersStatus = undefined;
+		this.allMachines = false;
+		this.machineConsent.clear();
+		this.machineRead.clear();
 		this.peerAgents = [];
 		this.peerChats = [];
 		this.peerLanRequests = [];
@@ -3667,6 +3683,11 @@ export class Store extends Model {
 		if (epoch !== this.loadEpoch) return;
 		if (status) {
 			this.peersStatus = status;
+			for (const [id, addedAt] of this.machineConsent) {
+				if (status.peers.some((p) => p.peerId === id && p.addedAt === addedAt && machineAccess(p))) continue;
+				this.machineConsent.delete(id);
+				this.machineRead.delete(id);
+			}
 			this.peerAgents = status.remoteAgents ?? [];
 			this.peerLanRequests = status.lanPending ?? [];
 			this.peerLanOutgoing = status.lanOutgoing ?? [];
@@ -4080,6 +4101,22 @@ export class Store extends Model {
 			});
 			return undefined;
 		}
+	}
+
+	canViewMachine(peer: PeersStatus["peers"][number]): boolean {
+		return machineAccess(peer) && Number.isSafeInteger(peer.addedAt) && this.machineConsent.get(peer.peerId) === peer.addedAt;
+	}
+
+	openMachineConversation(target: MachineTarget, title: string): void {
+		const peer = this.peersStatus?.peers.find((p) => p.peerId === target.id && p.name === target.peer);
+		if (!peer?.online || !this.canViewMachine(peer)) return;
+		const existing = this.tabs.find((t) => t.machine?.id === target.id && t.machine.peer === target.peer && t.machine.agent === target.agent && t.machine.session === target.session);
+		if (existing) return this.activate(existing);
+		const tab = new Tab("machine", `${target.agent}@${target.peer}`, target.session);
+		tab.machine = { ...target, title, draft: "" };
+		tab.loaded = true;
+		this.tabs.push(tab);
+		this.activate(tab);
 	}
 
 	async openLiveShareFromSidebar(id: string): Promise<void> {
