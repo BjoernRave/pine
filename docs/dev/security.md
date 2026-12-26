@@ -71,6 +71,9 @@ Every tool call passes the `tool_call` handler, in this order:
    - Approving with `persist: true` (`decision.persist`) saves `{ action, target, effect: "allow" }`
      to the agent's `agent.json` via `AgentManager.addPermissionRule()` and remembers it for the
      session.
+9. Direct built-in browser navigations in owner conversations: resolve DNS **after** tool approval.
+   For private answers `approveBrowserDns` requires explicit consent or an exact agent-scoped
+   pin even in `bypass`. See [Rule 8](invariants.md#rule-8-web-access-never-reaches-the-local-network) for the proxy checks.
 
 Explicit "Always here" answers are kept in `AgentManager.allowed` by `Live.perm`, persisted in
 `kv` (`allowed:<agent>:<session>`) across daemon restarts, and cleared on reset, removal, or undo

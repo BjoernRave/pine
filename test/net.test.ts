@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { test } from "node:test";
 import { fetch as undiciFetch } from "undici";
-import { vet } from "../mcp/browser.ts";
-import { fetchToFile, isLocalHost, isPrivateAddress, localTarget, publicOnlyAgent } from "../src/net.ts";
+import { vet, vetDns } from "../mcp/browser.ts";
+import { browserDnsPin, browserDnsTarget, fetchToFile, isLocalHost, isPrivateAddress, localTarget, publicOnlyAgent } from "../src/net.ts";
+import { browserDnsPermission, type PermissionRule } from "../src/permissions.ts";
 
 test("isPrivateAddress: recognizes IPv4-mapped IPv6 in both dotted and WHATWG hex forms", () => {
 	// WHATWG URL canonicalizes http://[::ffff:127.0.0.1]/ to hostname [::ffff:7f00:1].
@@ -108,6 +109,48 @@ test("localTarget recognizes link-local addresses in browser URL spellings and I
 	}
 	assert.equal(localTarget("https://[64:ff9b::192.168.1.1]/")?.metadata, false);
 	assert.equal(localTarget("http:localhost:8080")?.key, "localhost:8080");
+});
+
+test("browser DNS: the proxy dials a checked literal only for the exact approved host, port and answer set", () => {
+	const { host, port, key } = browserDnsTarget("https://NAS.Mesh.Example./app")!;
+	assert.equal(key, "nas.mesh.example:443");
+	assert.equal(browserDnsTarget("http://nas.mesh.example:8443/")?.port, 8443);
+	for (const url of ["file://nas.mesh.example/", "https://localhost/", "https://metadata.goog/", "https://user@nas.mesh.example/", "https://100.64.1.2/"]) assert.equal(browserDnsTarget(url), undefined);
+	const ips = ["100.64.1.2", "fd7a:115c:a1e0::2"];
+	const pin = browserDnsPin(host, port, ips)!;
+	assert.equal(vetDns(host, port, [ips[1], ips[0], ips[1]], [pin], {}), ips[1]);
+	for (const grants of [[], [key], ["*"], ["100.64.1.2:443"]]) assert.throws(() => vetDns(host, port, ips, grants, {}));
+	assert.throws(() => vetDns(`other.${host}`, port, ips, [pin], {}));
+	assert.throws(() => vetDns(host, 80, ips, [pin], {}));
+	assert.throws(() => vetDns(host, undefined, ips, [pin], {}));
+	assert.throws(() => vetDns(host, port, ips, [pin], { controlPort: port }));
+	assert.throws(() => vetDns(host, port, ips, [pin], { denyHosts: [ips[1]] }));
+	for (const rebound of [[ips[0]], [...ips, "10.1.2.3"], ["192.168.1.1"], ["93.184.216.34"]]) assert.throws(() => vetDns(host, port, rebound, [pin], {}));
+	assert.equal(vetDns(host, port, ["93.184.216.34"], [], {}), "93.184.216.34");
+});
+
+test("browser DNS: unsafe or mixed answers cannot be offered or activated even with a matching file entry", () => {
+	for (const ip of ["93.184.216.34", "127.0.0.1", "::1", "0.0.0.0", "169.254.169.254", "100.100.100.200", "fd00:ec2::254", "fe80::1", "::ffff:10.1.2.3", "64:ff9b::a9fe:a9fe", "fd00::1%lo0", "not-an-ip"]) {
+		const ips = ["10.1.2.3", ip];
+		assert.throws(() => browserDnsPin("nas.example", 443, ips), ip);
+		assert.throws(() => vetDns("nas.example", 443, ips, [`nas.example:443@${ips.sort().join(",")}`], {}), ip);
+	}
+	assert.throws(() => browserDnsPin("nas.example", 7463, ["10.1.2.3"], 7463));
+	assert.throws(() => browserDnsPin("nas.example", 443, []));
+	for (const host of ["*.example", "n?s.example", "metadata.google.internal", "metadata.goog", "127.0.0.1"]) assert.throws(() => browserDnsPin(host, 443, ["10.1.2.3"]));
+});
+
+test("browser DNS: only an exact agent permission can replace approval; host and address denials hold", () => {
+	const pin = browserDnsPin("nas.example", 443, ["100.64.1.2"])!;
+	const targets = ["nas.example:443", "100.64.1.2:443"];
+	const exact: PermissionRule = { action: "browser:local", target: pin, effect: "allow" };
+	assert.equal(browserDnsPermission([], [exact], targets, pin), "allow");
+	assert.equal(browserDnsPermission([exact], [], targets, pin), "ask");
+	assert.equal(browserDnsPermission([], [exact], targets, browserDnsPin("nas.example", 443, ["100.64.1.3"])!), "ask");
+	for (const target of ["*", "*.example:443@*", ...targets]) assert.equal(browserDnsPermission([], [{ ...exact, target }], targets, pin), "ask");
+	assert.equal(browserDnsPermission([], [{ ...exact, action: "*" }], targets, pin), "ask");
+	for (const target of targets) assert.equal(browserDnsPermission([{ ...exact, target, effect: "deny" }], [exact], targets, pin), "deny");
+	assert.equal(browserDnsPermission([], [exact, { ...exact, target: "*", effect: "ask" }], targets, pin), "ask");
 });
 
 test("isLocalHost, localTarget and browser vet treat IPv4-mapped and expanded IPv6 private hosts as local", async () => {

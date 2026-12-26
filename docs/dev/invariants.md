@@ -485,7 +485,16 @@ and other private hosts ask once per `host:port` per conversation (with `persist
 auto-allow without blocking or prompting. Once allowed,
 `AgentManager.allowLocal` writes the host and port into pine's home, where the guard reads it
 and no agent can write. Nothing a page reaches by itself is asked about, a run started from
-outside (`~u`) cannot ask, and a name that needs a lookup cannot be allowed.
+outside (`~u`) cannot ask, and an unpinned `host:port` cannot authorize a private DNS answer.
+
+For other DNS names, only direct owner-conversation navigations in the guarded browser can
+request a pin. Resolve after tool approval. `browserDnsPin` accepts only uniformly private
+LAN, CGNAT or unique-local answers, excluding metadata and the control port. No mode or broad
+permission supplies this grant. Only an exact per-agent `browser:local` rule for the normalized
+`host:port@ip,ip` (sorted, deduplicated) can replace approval. The conversation file carries
+one active pin per endpoint. `vetDns` rechecks the full set and returns a checked IP literal,
+not the name, for both HTTP forwarding and CONNECT. Do not copy pinned pages into Chrome.
+
 The owner's own browser (Chrome, Brave, Edge with pine's extension: `extension/`, `mcp/chrome.ts`,
 `src/chrome.ts`) is the one place where a browser of an agent's is not behind the guard, and it is the
 owner's decision: it is their browser, with their logins and their network, and they said the agent may

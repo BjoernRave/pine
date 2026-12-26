@@ -196,6 +196,46 @@ export function localTarget(raw: unknown): { host: string; port: number; key: st
 	return { host, port, key: hostPort(host, port), loopback: isLoopbackHost(host), metadata };
 }
 
+/** Only an explicit web navigation can request a private DNS grant. Keep localTarget (also
+ * used by HTTP sources and the owner's address bar) independent of DNS. */
+export function browserDnsTarget(raw: unknown) {
+	if (typeof raw !== "string") return undefined;
+	const url = URL.parse(raw);
+	if (!url || url.username || url.password || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined;
+	const host = normalizeHost(url.hostname);
+	if (!host || net.isIP(host) || isLocalName(host) || isMetadataHost(host)) return undefined;
+	const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
+	return { host, port, key: hostPort(host, port) };
+}
+
+/** A DNS exception is narrower than isPrivateAddress: only LAN, carrier-grade NAT (including
+ * Tailscale) and IPv6 unique-local addresses. Never loopback, translations or special ranges. */
+function grantableDnsAddress(ip: string): boolean {
+	if (ip === "100.100.100.200") return false; // Alibaba Cloud metadata in the CGNAT range.
+	if (net.isIPv4(ip)) {
+		const [a, b] = ip.split(".").map(Number);
+		return a === 10 || (a === 100 && b >= 64 && b <= 127) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+	}
+	const groups = parseIPv6(ip);
+	return !!groups && (groups[0] & 0xfe00) === 0xfc00;
+}
+
+/** Shared by the approval gate and the proxy. Pin the entire answer set, not just the first
+ * result. A public answer needs no exception. Never turn a mixed answer into a grant. */
+export function browserDnsPin(host: string, port: number | undefined, addresses: readonly string[], controlPort?: number, denyHosts?: string[]): string | undefined {
+	if (!addresses.length || addresses.some((ip) => !net.isIP(ip) || ip.includes("%"))) throw new Error(`${host} has no usable DNS answer`);
+	if (!addresses.some(isPrivateAddress)) return undefined;
+	if (port === undefined || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`${host} resolves to a private address`);
+	if (port === controlPort) throw new Error(`${host}:${port} is pine's own control port`);
+	if (addresses.some((ip) => hostMatches(denyHosts, ip))) throw new Error(`${host} resolves to an address on the deny list`);
+	if (isMetadataHost(host) || addresses.some(isMetadataHost)) throw new Error(`${host} leads to a link-local / cloud metadata address`);
+	// No wildcard, permission glob or grant separator can enter the key.
+	if (host.length > 253 || !host.split(".").every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)) || net.isIP(host) || isLocalName(host) || !addresses.every(grantableDnsAddress)) {
+		throw new Error(`${host} has mixed or restricted DNS answers`);
+	}
+	return `${hostPort(host, port)}@${[...new Set(addresses)].sort().join(",")}`;
+}
+
 export interface Fetched {
 	/** A file with a random name in the system's temp folder. The caller moves or deletes it. */
 	file: string;

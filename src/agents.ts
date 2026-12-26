@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import dns from "node:dns";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -55,8 +56,8 @@ import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, 
 import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
 import { asksAtEnd, type Board, type BoardItem, type BoardProgress, type Boards, formatProgress, normalizeProgress, sameProgress, verdictOf } from "./boards.ts";
 import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
-import { fetchToFile, hostMatches, localTarget, normalizeHost } from "./net.ts";
-import { matchPermission, type PermissionRule, type PersistOffer, samePermissionRule, suggestBashTarget } from "./permissions.ts";
+import { browserDnsPin, browserDnsTarget, fetchToFile, hostMatches, hostPort, localTarget, normalizeHost } from "./net.ts";
+import { browserDnsPermission, matchPermission, type PermissionRule, type PersistOffer, samePermissionRule, suggestBashTarget } from "./permissions.ts";
 import { APP_LOOK, appInputTools, appTarget, computerSession } from "./computer.ts";
 import { browserInputTools } from "./browser-input.ts";
 import { plainFileTools, sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
@@ -11206,9 +11207,10 @@ export class AgentManager {
 		return path.join(this.cfg.dataDir, "browser-local", `${encodeURIComponent(perm)}.json`);
 	}
 
-	/** The owner allowed the browser of a conversation to open one local address ("host:port"). */
-	private allowLocal(perm: string, key: string): void {
+	/** Only one DNS answer set at a time may be active for a given host and port. */
+	private allowLocal(perm: string, key: string, dnsKey?: string): void {
 		const g = this.grants.get(perm) ?? { network: false, read: [], write: [], local: [], apps: [] };
+		if (dnsKey) g.local = g.local.filter((entry) => !entry.startsWith(`${dnsKey}@`));
 		if (!g.local.includes(key)) g.local.push(key);
 		this.grants.set(perm, g);
 		const file = this.localFile(perm);
@@ -11217,6 +11219,53 @@ export class AgentManager {
 		fs.writeFileSync(`${file}.tmp`, JSON.stringify(g.local));
 		fs.renameSync(`${file}.tmp`, file);
 		this.log.info(`conversation ${perm}: the browser may open ${key}`);
+	}
+
+	/** A mode or a general browser permission is not consent to reach a private DNS destination. */
+	private async approveBrowserDns(agent: AgentConfig, live: Live, run: RunContext, tool: string, target: NonNullable<ReturnType<typeof browserDnsTarget>>, denyHosts?: string[], signal?: AbortSignal) {
+		const { host, port, key } = target;
+		let addresses: string[];
+		let pin: string | undefined;
+		try {
+			addresses = (await dns.promises.lookup(host, { all: true })).map((a) => a.address);
+			pin = browserDnsPin(host, port, addresses, this.cfg.http?.port, denyHosts);
+		} catch (e) {
+			return { block: true, reason: `The browser cannot open ${key}: ${errText(e)}` };
+		}
+		if (!pin) return;
+		const cancelled = () => signal?.aborted || live.current !== run;
+		if (cancelled()) return { block: true, reason: "Browser navigation cancelled." };
+		const targets = [key, ...addresses.map((ip) => hostPort(ip, port))];
+		const effect = browserDnsPermission(this.cfg.permissions, agent.permissions, targets, pin);
+		if (effect === "deny") return { block: true, reason: `not allowed by permission rules: browser cannot open ${key}.` };
+		if (this.grants.get(live.perm)?.local.includes(pin)) return;
+		if (effect !== "allow") {
+			if (live.leaf) return { block: true, reason: `The browser cannot open ${key}: it resolves to a private address. ${SUBAGENT_CANNOT_ASK}` };
+			const ips = [...new Set(addresses)].sort().join(", ");
+			// addPermissionRule reserves the scope "global" for pine.json.
+			const persist = agent.id === "global" ? undefined : { action: "browser:local", target: pin, label: key };
+			const decision = await this.askApproval(agent, live, run, {
+				agent: agent.id,
+				task: run.task.id,
+				root: run.task.meta.root ?? run.task.id,
+				tool,
+				summary: `Open ${key} in the built-in browser\nPrivate DNS addresses: ${ips}`,
+				details: {
+					headline: "Open a private site in the built-in browser",
+					facts: [
+						{ label: "Host and port", value: key, mono: true },
+						{ label: "Private addresses", value: ips, mono: true },
+					],
+				},
+				holds: "this host, port and address set in this conversation",
+				persist,
+				why: `Pages in this conversation can reach ${key} only at these addresses.${persist ? ` Always allow saves this permission for ${agent.id} only.` : ""}`,
+			}, signal);
+			if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). The browser cannot open ${key}. Do not retry.` };
+			if (cancelled() || browserDnsPermission(this.cfg.permissions, agent.permissions, targets, pin) === "deny") return { block: true, reason: "Browser navigation cancelled or no longer permitted." };
+			if (decision.persist && persist) this.addPermissionRule(agent.id, { action: persist.action, target: pin, effect: "allow" });
+		}
+		this.allowLocal(live.perm, pin, key);
 	}
 
 	/** The owner allowed a conversation to operate one app (or to look at the whole screen). */
@@ -11850,7 +11899,7 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id)) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? { ...browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser"), browserDownloadsDir(this.cfg.dataDir, agent.id)), controlPort: cfg.http?.port } : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live), profile.leaf ? undefined : this.computerViews.file(live.perm)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra, { acp }));
 			}
 
@@ -12579,6 +12628,16 @@ export class AgentManager {
 					if (decision.always || decision.persist) {
 						this.rememberAllowed(sessionId, rememberAs, "tainted", !decision.persist);
 					}
+				}
+
+				// DNS itself sends data. Resolve only after the tool gate and only for direct
+				// navigations, never for a page's own requests or the owner's unproxied Chrome.
+				const navigate = browserAction === "browser_navigate" || (browserAction === "browser_tabs" && input.action === "new");
+				if (navigate && browser && !browser.allowPrivate && live.trust === "owner") {
+					const target = browserDnsTarget(input.url);
+					if (!target || listed(browser.denyHosts, target.host) || (browser.allowHosts?.length && !listed(browser.allowHosts, target.host))) return;
+					if (!lone && this.inChrome(sessionId) && chromeConnected(cfg.dataDir)) return;
+					return this.approveBrowserDns(agent, live, run, tool, target, browser.denyHosts, ctx?.signal);
 				}
 				return undefined;
 			});

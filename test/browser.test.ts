@@ -212,7 +212,7 @@ test("browser: a local address opens only where the owner allowed that host and 
 	assert.ok(!(await get(strict.port, dev)).body.includes(ASK_HINT));
 });
 
-test("browser: only a host that is local by its own name can be asked about", () => {
+test("browser: localTarget recognizes explicitly local hosts without DNS", () => {
 	const key = (url: string) => localTarget(url)?.key;
 	assert.equal(key("http://localhost:5173/app?x=1"), "localhost:5173");
 	assert.equal(key("localhost:5173"), "localhost:5173", "written the way people say it");
@@ -270,7 +270,7 @@ test("browser: opening a local address asks in safe, auto-allows loopback in aut
 	await open(url, { session: "second" });
 	assert.equal(asked.length, 4);
 	assert.deepEqual(JSON.parse(fs.readFileSync(file("second"), "utf8")), [`127.0.0.1:${port}`]);
-	await open("https://example.com/", { session: "third" });
+	await open("https://93.184.216.34/", { session: "third" }); // Public literal: no real DNS lookup.
 	assert.equal(asked.length, 4);
 
 	// Cloud metadata addresses and pine's own control port are hard-blocked without asking the owner.
@@ -972,7 +972,7 @@ test("browser: called with a web address and no action, the browser opens it; an
 	t.after(() => h.close());
 	const seen: string[] = [];
 	h.pine.bus.subscribe("agent/main/tool", (e: any) => void (e.payload.phase === "start" && seen.push(e.payload.tool)));
-	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "browser", args: { url: "https://example.com/" } }] }, { tools: [{ name: "browser", args: {} }] }, { text: "done" }]), trust: "owner" });
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "browser", args: { url: "https://93.184.216.34/" } }] }, { tools: [{ name: "browser", args: {} }] }, { text: "done" }]), trust: "owner" });
 	// A model that names no action and gives an address means one thing; with nothing given it is told what there is.
 	assert.deepEqual(seen.filter((x) => x.includes("browser_")), ["mcp__browser__browser_navigate"]);
 	const lastResult = h.toolResults().at(-1) ?? "";
@@ -1168,7 +1168,7 @@ test("browser view: the addresses an agent opened are kept for its owner, and op
 	const door = (session: string) => path.join(h.home, "data", "browser-view", `${encodeURIComponent(`main:${session}`)}.json`);
 
 	// A page that did not come is not kept: here no page can.
-	await h.pine.agents.run({ agent: "main", session: "talk", prompt: mockMsg([{ tools: [{ name: "mcp__browser__browser_navigate", args: { url: "https://example.com/" } }] }, { text: "ok" }]), trust: "owner" });
+	await h.pine.agents.run({ agent: "main", session: "talk", prompt: mockMsg([{ tools: [{ name: "mcp__browser__browser_navigate", args: { url: "https://93.184.216.34/" } }] }, { text: "ok" }]), trust: "owner" });
 	assert.equal((await api("GET", "/agents/main/browser?session=talk")).visited, undefined);
 
 	// What a page that came leaves (the agent's call has ended well): newest first, each once, and not without end.

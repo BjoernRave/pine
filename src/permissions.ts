@@ -69,6 +69,15 @@ export function matchPermission(rules: readonly PermissionRule[], action: string
 	return rules.findLast((rule) => ruleMatches(rule, action, target))?.effect;
 }
 
+/** A DNS grant cannot override a local-address denial, even via an alias. Ignore broader
+ * allows entirely: only the agent's own exact answer set can satisfy a private DNS prompt. */
+export function browserDnsPermission(global: readonly PermissionRule[], agent: readonly PermissionRule[], targets: string[], pin: string): PermissionEffect {
+	const matches = (rule: PermissionRule) => targets.some((target) => ruleMatches(rule, "browser:local", target)) || ruleMatches(rule, "browser:local", pin);
+	if ([...global, ...agent].some((rule) => rule.effect === "deny" && matches(rule))) return "deny";
+	const last = agent.findLast((rule) => rule.effect === "ask" ? matches(rule) : rule.action === "browser:local" && rule.target === pin);
+	return last?.effect ?? "ask";
+}
+
 /** Validate a single raw permission rule, pushing clear problems on error. */
 export function parsePermissionRule(raw: unknown, where: string, problems: string[]): PermissionRule | undefined {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {

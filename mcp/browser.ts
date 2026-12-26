@@ -45,7 +45,7 @@ import path from "node:path";
 import { onLines, options } from "./lib.ts";
 import { BROWSER_INPUT, browserPlan, browserShortcut, type BrowserPlan } from "./browser-input.ts";
 import { chromeDownloadDirs, matchDownloadedFile, matchesDownloadName } from "./chrome.ts";
-import { hostMatches, hostPort, isLocalName, isMetadataHost, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
+import { browserDnsPin, browserDnsTarget, hostMatches, hostPort, isLocalName, isMetadataHost, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
 
 interface BrowserOptions {
 	headed?: boolean;
@@ -60,9 +60,11 @@ interface BrowserOptions {
 	allowPrivate?: boolean;
 	/**
 	 * Set by pine, not by the owner: a file in pine's home with the local addresses ("host:port")
-	 * the owner allowed for this conversation. Agents cannot write there.
+	 * and DNS pins ("host:port@ip,ip") the owner allowed for this conversation. Agents cannot write there.
 	 */
 	localFile?: string;
+	/** Set by the daemon. A DNS grant cannot open its control port. */
+	controlPort?: number;
 	/**
 	 * Set by pine, not by the owner: this is one of the owner's own conversations, so the agent may
 	 * put the browser on the owner's screen (browser_show, browser_hide).
@@ -169,7 +171,7 @@ export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "blo
 	return tools === "all" ? true : (tools === "core" ? CORE_TOOLS : tools).includes(name);
 }
 
-type GuardOptions = Pick<BrowserOptions, "allowHosts" | "denyHosts" | "allowPrivate" | "localFile">;
+type GuardOptions = Pick<BrowserOptions, "allowHosts" | "denyHosts" | "allowPrivate" | "localFile" | "controlPort">;
 
 /** What the agent is told when a local address is refused in a conversation where the owner can be asked. */
 export const ASK_HINT = "A local address needs your owner's yes. Open it with browser_navigate (for example http://localhost:3000) and your owner is asked";
@@ -185,24 +187,29 @@ function allowedLocal(o: GuardOptions): string[] {
 	}
 }
 
-/**
- * Resolve a host and return what the browser may connect to, or throw. For a public name that is
- * the address it resolved to; for a local address the owner allowed (host and port), the host as given.
- */
+/** Always dial one of the checked literals, never the name. A pin also rules out rebinding
+ * to a public address while the conversation is using the approved private site. */
+export function vetDns(name: string, port: number | undefined, addresses: readonly string[], grants: readonly string[], o: GuardOptions): string {
+	const pin = browserDnsPin(name, port, addresses, o.controlPort, o.denyHosts);
+	if (pin && !grants.includes(pin)) throw new Error(`${name} is a private address`);
+	if (!pin && port !== undefined && grants.some((key) => key.startsWith(`${hostPort(name, port)}@`))) throw new Error(`${name} changed its DNS addresses`);
+	return addresses[0];
+}
+
+/** Resolve a host and return what the browser may connect to, or throw. */
 export async function vet(host: string, o: GuardOptions, port?: number): Promise<string> {
 	const name = normalizeHost(host);
 	if (hostMatches(o.denyHosts, name)) throw new Error(`${name} is on the deny list`);
 	if (o.allowHosts?.length && !hostMatches(o.allowHosts, name)) throw new Error(`${name} is not on the allow list`);
 	if (!o.allowPrivate && (isLocalName(name) || isMetadataHost(name) || (net.isIP(name) && isPrivateAddress(name)))) {
-		// Only a host that is local by its own name can be allowed: a name that has to be looked up
-		// could point somewhere else tomorrow.
+		// Literal and explicitly local targets use the existing host:port grant, never a DNS pin.
 		if (port !== undefined && allowedLocal(o).includes(hostPort(name, port))) return name;
 		throw new Error(`${name} is a ${net.isIP(name) ? "private address" : "local name"}`);
 	}
 	const addrs = net.isIP(name) ? [{ address: name }] : await dns.promises.lookup(name, { all: true });
 	if (!addrs.length) throw new Error(`${name} does not resolve`);
-	if (!o.allowPrivate && addrs.some((a) => isPrivateAddress(a.address))) throw new Error(`${name} resolves to a private address`);
-	return addrs[0].address;
+	if (o.allowPrivate || net.isIP(name)) return addrs[0].address;
+	return vetDns(name, port, addrs.map((a) => a.address), allowedLocal(o), o);
 }
 
 /**
@@ -1695,8 +1702,10 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			inChrome = toChrome && host !== undefined;
 			if (kept) await ask("tools/call", { name: "browser_set_storage_state", arguments: { filename: state } }, 10_000);
 			// Never auto-navigate the owner's unproxied Chrome to a non-http(s) or local/private address.
+			const dnsTarget = inChrome && browserDnsTarget(at);
+			const pinned = dnsTarget && allowedLocal(o).some((key) => key.startsWith(`${dnsTarget.key}@`));
 			const safeAt =
-				at !== undefined && /^https?:\/\//i.test(at) && !(inChrome && !o.allowPrivate && localTarget(at))
+				at !== undefined && /^https?:\/\//i.test(at) && !(inChrome && !o.allowPrivate && (localTarget(at) || pinned))
 					? at
 					: undefined;
 			// In the owner's browser the page gets a tab of its own: the tabs that are in the group are theirs.
