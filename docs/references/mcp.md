@@ -244,9 +244,13 @@ Agents can work directly inside your running browser—Chrome (Stable/Beta/Canar
 
 Opening a local URL via `browser_navigate` prompts you once per `host:port` (no `request_access` needed) and holds for the conversation and its sub-agents until reset or restart (`localhost:5173` and `127.0.0.1:5173` prompt separately).
 
-- Prompted: `localhost`, `*.localhost`, `*.local`, `*.internal`, and private IPs. DNS names that resolve to private IPs (e.g. `nas.home`) are refused unless `allowPrivate: true`.
+- Local targets: `localhost`, `*.localhost`, `*.local`, `*.internal`, and private IPs.
 - Sub-requests (such as a WebSocket) to another local host fail until that address is opened once with `browser_navigate` to trigger the prompt.
-- pine's control port is never allowed. `bypass` skips the prompt; outside runs and sub-agents cannot trigger it.
+- `bypass` skips the usual local-address prompt; outside runs and sub-agents cannot trigger it.
+
+For **private DNS** (for example `https://nas.mesh.example/` on Tailscale), keep `allowPrivate` off. Ask the agent to open the URL with `browser_navigate` in Pine's built-in browser. Check the hostname, port and private IP addresses in the prompt. Approval lets pages in this conversation reach that exact destination. **Always allow** saves it for this agent across conversations. It does not allow other ports, aliases or subdomains.
+
+The proxy checks the full DNS answer on each new connection. A new private address set needs separate approval. Mixed public/private answers, loopback, link-local, metadata and Pine's control port cannot be approved this way. Even `bypass` and wildcard rules cannot grant a private DNS exception. Redirects and page requests never trigger prompts.
 
 ## Bundled: computer
 
