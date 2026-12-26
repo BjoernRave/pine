@@ -19,7 +19,7 @@ import {
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
-import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isInitials, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, inMcpProject, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, parsePeerTarget, PINE_ROOT, type PineConfig, purposeOf, sessionDesignsDir, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { buildConsolidationPrompt, clampCompactionSummary, collectCompactionFiles, formatCompactionFiles, shouldConsolidateCompaction } from "./compaction.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs, supportsNativeVideo } from "./models.ts";
@@ -948,6 +948,8 @@ export interface Live {
 	readFileSlice?(given: string, max: number, signal?: AbortSignal): Promise<{ bytes: Buffer; truncated: boolean } | undefined>;
 	/** The folder the owner opened for this conversation, if any: where its tools start, and readable and writable for it. */
 	folder?: string;
+	/** Project entries this runtime was built with, including ones hidden from direct tool lists. */
+	projectMcp?: McpServerConfig[];
 	sandboxed: boolean;
 	/** Family router tool names declared for this session (src/catalogue.ts). */
 	routers?: Set<string>;
@@ -1032,7 +1034,7 @@ export class AgentManager {
 	private slots: SlotBook;
 	private askingSlots = new Set<string>();
 	/** What a conversation declares to the model and tells it first, by conversation ("agent:conversation"): what its sub-agents are given too (steady()). */
-	private declared = new Map<string, { tools: any[]; system: string | unknown[]; topLevel: boolean; modelKey: string; staticHash: string }>();
+	private declared = new Map<string, { projectMcp?: McpServerConfig[]; tools: any[]; system: string | unknown[]; topLevel: boolean; modelKey: string; staticHash: string }>();
 	/** Tracks warm Anthropic prompt prefixes and any in-flight cold-prefix leader so parallel sub-agents do not stampede. */
 	private prefixWarm = new Map<string, { at: number; inflight?: { leader: Live; promise: Promise<void>; release: (warmed: boolean) => void } }>();
 	private warmingPrefix = new WeakMap<Live, string>();
@@ -1386,7 +1388,7 @@ export class AgentManager {
 		const perm = `${agentId}:${key}`;
 		if (key !== "main" && !fs.existsSync(path.join(agent.dir, "sessions", key))) return false;
 		// An agent without the bundled browser has none to start, and its session is not started to find that out.
-		if (!Object.values(effectiveMcp(this.cfg, agent, key)).some((server) => server.pine === "browser")) return false;
+		if (!Object.values(effectiveMcp(this.cfg, agent, key, this.folderOf(agentId, key))).some((server) => server.pine === "browser")) return false;
 		// If an idle session is still cached after its browser MCP server exited, recycle it so the browser restarts.
 		const existing = this.lives.get(perm);
 		if (existing && !existing.current && !this.views.has(perm)) await this.dispose(existing);
@@ -3654,7 +3656,13 @@ export class AgentManager {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const key = sessionKey(session);
-		for (const end of ["", "~u"]) if (this.lives.get(`${agentId}:${key}${end}`)?.current) throw new Error(`the conversation ${session} of ${agentId} is working; change the conversation's folder when it is done`);
+		const checkIdle = () => {
+			for (const end of ["", "~u"]) {
+				const id = `${agentId}:${key}${end}`;
+				if (this.creating.has(id) || [...this.lives.values()].some((live) => live.perm === id && live.current)) throw new Error(`the conversation ${session} of ${agentId} is working; change the conversation's folder when it is done`);
+			}
+		};
+		checkIdle();
 		let folder: string | undefined;
 		if (wanted) {
 			folder = realish(path.resolve(expandHome(wanted)));
@@ -3672,6 +3680,7 @@ export class AgentManager {
 		let adopted: worktrees.Worktree | undefined;
 		if (folder && !tree) {
 			adopted = await worktrees.adoptPath(folder).catch(() => undefined);
+			checkIdle();
 			if (adopted) {
 				this.kv.set(`worktree:${agentId}:${key}`, adopted);
 				this.kv.set(treeKey("orphan", adopted.path), null);
@@ -3684,6 +3693,8 @@ export class AgentManager {
 		// Another folder can carry its own AGENTS.md and cwd: drop any cached HTTP head so steady() takes it anew,
 		// while keeping `files` so an open ACP session can report added/removed folder instructions in its note.
 		if (prev !== folder) {
+			this.handed.delete(`${agentId}:${key}`);
+			this.declared.delete(`${agentId}:${key}`);
 			const kept = this.kv.get<{ files?: Record<string, string> }>(`prefix:${agentId}:${key}`);
 			this.kv.set(`prefix:${agentId}:${key}`, kept?.files ? { files: kept.files } : null);
 		}
@@ -10515,13 +10526,15 @@ export class AgentManager {
 		return u === false ? [] : targets.filter((id) => u.delegates.includes(id) || u.delegates.includes("*"));
 	}
 
-	profileFor(agent: AgentConfig, trust: Trust, task?: Task): Profile {
+	profileFor(agent: AgentConfig, trust: Trust, task?: Task, folder?: string): Profile {
 		// Isolated guest-agent shares (`Share agent`): strictly zero tools, zero MCPs, zero delegates/subagents (Rule 4).
 		if (task?.meta.guestShare || (task && isGuestShareSession(task.session))) {
 			return guestShareProfile();
 		}
 		// Servers added for one conversation reach that conversation and what it starts, nothing else.
-		const all = effectiveMcp(this.cfg, agent, task ? this.permSession(task).replace(/~u$/, "") : "main");
+		// Use the checked working folder, not a session-name lookup: a child can work in a
+		// different worktree, and an untrusted run must never borrow the owner's project.
+		const all = effectiveMcp(this.cfg, agent, task ? this.permSession(task).replace(/~u$/, "") : "main", trust === "owner" ? folder : undefined);
 		const pick = (names: string[]) => Object.fromEntries(Object.entries(all).filter(([n]) => names.includes(n)));
 		const leaf = task?.meta.leaf === true;
 		let p: Profile;
@@ -10570,7 +10583,7 @@ export class AgentManager {
 		const existing = this.lives.get(id);
 		const unattended = this.isUnattendedTask(task);
 		if (existing) {
-			if (Boolean(existing.unattended) !== unattended) {
+			if (Boolean(existing.unattended) !== unattended || existing.projectMcp?.some((s) => !inMcpProject(s.project!, existing.folder))) {
 				return this.dispose(existing, "keep").then(() => this.live(agent, task));
 			}
 			clearTimeout(existing.idleTimer);
@@ -10595,13 +10608,18 @@ export class AgentManager {
 		const handed = ephemeral && task.meta.folder && fs.existsSync(task.meta.folder) ? task.meta.folder : undefined;
 		// A task with a worktree of its own (a sub-agent, a delegated run) works there instead.
 		const apart = ephemeral && trust === "owner" && task.meta.worktree && fs.existsSync(task.meta.worktree.path) ? task.meta.worktree : undefined;
-		const level = trust === "owner" ? stricter(this.sessionLevel(agent, this.permSession(task)), task.meta.level) : "safe";
-		const rawFolder = apart ? worktreeFolder(apart) : trust === "owner" ? (this.folderOf(agent.id, this.permSession(task)) ?? handed) : undefined;
-		const folder = rawFolder && !this.folderProblem(agent, rawFolder, level === "bypass") ? rawFolder : undefined;
+		const perm = this.permSession(task);
+		const level = trust === "owner" ? stricter(this.sessionLevel(agent, perm), task.meta.level) : "safe";
+		// An ephemeral or capped run has no saved folder of its own. Never sanitize `_t12`
+		// or `chat~safe` into another conversation's `t12` or `chat_safe` permission.
+		const opened = trust === "owner" && !perm.startsWith("_t") && !perm.includes("~") ? this.folderOf(agent.id, perm) : undefined;
+		const rawFolder = apart ? worktreeFolder(apart) : trust === "owner" ? (opened ?? handed) : undefined;
+		// setFolder stores a canonical path. A replacement link is not a new owner choice.
+		const folder = rawFolder && realish(rawFolder) === rawFolder && !this.folderProblem(agent, rawFolder, level === "bypass") ? rawFolder : undefined;
 		const cwd = folder ?? agent.workspace;
 		const sessionDir = ephemeral ? path.join(agent.dir, "sessions", "_tasks", String(task.id)) : path.join(agent.dir, "sessions", task.session);
 		fs.mkdirSync(sessionDir, { recursive: true });
-		const profile = this.profileFor(agent, trust, task);
+		const profile = this.profileFor(agent, trust, task, folder);
 		const roots = rootsFor(cfg, agent);
 		// Session-scoped designs live under `conversations/<session>/designs/` and are writable only by that conversation.
 		if (trust === "owner") {
@@ -10647,6 +10665,7 @@ export class AgentManager {
 			boardSeen: new Map(this.shownWith(task)),
 			steering: [],
 			folder: guestShare ? undefined : folder,
+			projectMcp: Object.values(profile.mcp).filter((s) => s.project !== undefined),
 			ephemeral,
 			unattended: this.isUnattendedTask(task),
 			trust: guestShare ? "untrusted" : trust,
@@ -11753,7 +11772,8 @@ export class AgentManager {
 
 		return (pi: any) => {
 			for (const [name, server] of Object.entries(profile.mcp)) {
-				if (server.sandboxed && server.command) {
+				if (server.project !== undefined && !inMcpProject(server.project, live.folder)) throw new Error("Project folder changed while opening MCP servers");
+				if ((server.sandboxed || server.project !== undefined) && server.command) {
 					// A local server that an agent added is a program somebody else wrote, started because
 					// an agent asked. It runs where that agent's shell runs: the same sandbox, the same
 					// home and environment, so it reaches nothing the agent could not reach itself.
@@ -12103,6 +12123,10 @@ export class AgentManager {
 				const input = event.input ?? {};
 				const run = live.current;
 				if (!run) return { block: true, reason: "no task is running in this session" };
+				if (live.projectMcp?.some((s) => !inMcpProject(s.project!, live.folder))) {
+					live.stale = true;
+					return { block: true, reason: "The project folder changed. Reopen it before using tools." };
+				}
 				sourceFiles();
 				// The mode may have changed since the last call, and with it whether its own files are open.
 				roots.ownOpen = ownOpenNow();
@@ -12739,7 +12763,7 @@ export class AgentManager {
 		const nameOf = (t: any): string => t?.function?.name ?? t?.name ?? "";
 		const modelKey = `${ctx?.model?.provider ?? ""}/${payload.model ?? ""}`;
 		const staticHash = hash(staticContext);
-		if (live.trust === "owner" && !live.leaf && Array.isArray(tools)) this.declared.set(live.perm, { tools, system, topLevel, modelKey, staticHash });
+		if (live.trust === "owner" && !live.leaf && Array.isArray(tools)) this.declared.set(live.perm, { projectMcp: live.projectMcp, tools, system, topLevel, modelKey, staticHash });
 		else if (live.trust === "owner" && live.leaf && Array.isArray(tools)) {
 			const theirs = this.declared.get(live.perm);
 			const mine = new Set<string>(tools.map(nameOf));
@@ -12748,6 +12772,8 @@ export class AgentManager {
 			// a mid-conversation rule append keep their fresh rules instead of a stale frozen copy).
 			if (
 				theirs &&
+				theirs.projectMcp?.length === live.projectMcp?.length &&
+				!theirs.projectMcp?.some((server, i) => server !== live.projectMcp?.[i]) &&
 				theirs.topLevel === topLevel &&
 				theirs.modelKey === modelKey &&
 				Array.isArray(theirs.system) === Array.isArray(system) &&
@@ -13327,7 +13353,7 @@ export class AgentManager {
 
 	/** The MCP servers of the conversation a session belongs to. */
 	private serversOf(agent: AgentConfig, live: Live): Record<string, McpServerConfig> {
-		return effectiveMcp(this.cfg, agent, live.perm.slice(agent.id.length + 1).replace(/~u$/, "") || "main");
+		return effectiveMcp(this.cfg, agent, live.perm.slice(agent.id.length + 1).replace(/~u$/, "") || "main", live.trust === "owner" ? live.folder : undefined);
 	}
 
 	/** Shorten a conversation: its earlier part becomes a summary. Queued like a message; the owner's to ask for. */

@@ -20,6 +20,8 @@ export interface McpServerConfig {
 	description?: string;
 	enabled?: boolean;
 	timeout?: number;
+	/** Additional restriction: only in this canonical opened folder and its descendants. */
+	project?: string;
 	/** Global servers only: which agents get it. Default ["*"]. */
 	agents?: string[];
 	/** Use a server that ships with pine ("web", "browser", "commands", "computer") instead of command/url. */
@@ -737,6 +739,7 @@ function loadMcp(raw: unknown, where: string, problems: string[]): Record<string
 		if (s.pine && !Object.hasOwn(BUNDLED, s.pine)) problems.push(`${where}: mcp.${name}.pine "${s.pine}" is not a bundled server (have: ${Object.keys(BUNDLED).join(", ")})`);
 		if (!s.pine && !s.command && !s.url) problems.push(`${where}: mcp.${name} needs "command", "url" or "pine"`);
 		if (s.agents !== undefined && !stringList(s.agents)) problems.push(`${where}: mcp.${name}.agents must be a list of agent IDs`);
+		if (s.project !== undefined && (typeof s.project !== "string" || !path.isAbsolute(s.project) || s.session !== undefined)) problems.push(`${where}: mcp.${name}.project requires an absolute folder and cannot be combined with session`);
 	}
 	return raw as Record<string, McpServerConfig>;
 }
@@ -1306,19 +1309,36 @@ export function mainAgentId(cfg: PineConfig): string {
 	return cfg.main ?? (cfg.agents.main ? "main" : Object.keys(cfg.agents)[0]);
 }
 
-/**
- * The MCP servers an agent has. `session`: the conversation asked for, which also gets the servers
- * that were added for it alone; without it, every server the agent has in any conversation.
- */
-export function effectiveMcp(cfg: PineConfig, agent: AgentConfig, session?: string): Record<string, McpServerConfig> {
+/** A missing directory must never match by guessing from its nearest existing ancestor. */
+export function mcpFolder(folder?: string): string | undefined {
+	if (typeof folder !== "string" || !path.isAbsolute(folder)) return undefined;
+	try {
+		const real = fs.realpathSync.native(folder);
+		return fs.statSync(real).isDirectory() ? real : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The root is pinned at approval. Never follow a replacement symlink to a different project. */
+export function inMcpProject(root: string, folder?: string): boolean {
+	const opened = mcpFolder(folder);
+	if (!opened || !root || mcpFolder(root) !== root) return false;
+	const rel = path.relative(root, opened);
+	return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/** A missing session includes all conversation entries. A missing opened folder never includes projects. */
+export function effectiveMcp(cfg: PineConfig, agent: AgentConfig, session?: string, folder?: string): Record<string, McpServerConfig> {
+	const enabled = (s: McpServerConfig) => s.enabled !== false && (s.project === undefined || (s.session === undefined && inMcpProject(s.project, folder)));
 	const entries: [string, McpServerConfig][] = [];
 	for (const [name, server] of Object.entries(cfg.mcp)) {
 		const scope = server.agents ?? ["*"];
 		const listed = scope.includes("*") || scope.includes(agent.id);
 		const wanted = agent.globalMcp === true ? listed : Array.isArray(agent.globalMcp) ? agent.globalMcp.includes(name) : false;
-		if (wanted && server.enabled !== false) entries.push([name, server]);
+		if (wanted && enabled(server)) entries.push([name, server]);
 	}
-	for (const [name, server] of Object.entries(agent.mcp)) if (server.enabled !== false && (!server.session || session === undefined || server.session === session)) entries.push([name, server]);
+	for (const [name, server] of Object.entries(agent.mcp)) if (enabled(server) && (!server.session || session === undefined || server.session === session)) entries.push([name, server]);
 	return Object.fromEntries(entries);
 }
 
@@ -1352,7 +1372,7 @@ export function toPiMcp(
 	extraOptions: Record<string, unknown> = {},
 	opts?: { acp?: boolean },
 ): Record<string, unknown> {
-	const { agents: _a, pine, options, taints: _t, approve: _ap, session: _s, sandboxed: _sb, ...raw } = server;
+	const { agents: _a, pine, options, taints: _t, approve: _ap, session: _s, project: _p, sandboxed: _sb, ...raw } = server;
 	const rest = opts?.acp ? normalizeAcpMcpExposure(raw) : raw;
 	if (!pine) return { exposure: "direct", ...rest };
 	const bundled = Object.hasOwn(BUNDLED, pine) ? BUNDLED[pine] : undefined;

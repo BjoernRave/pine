@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadConfig, type McpServerConfig, mcpTaints, PINE_ROOT, type PineConfig, toPiMcp } from "./config.ts";
+import { mcpNamespace } from "@earendil-works/pi-mcp";
+import { loadConfig, mcpFolder, type McpServerConfig, mcpTaints, PINE_ROOT, type PineConfig, toPiMcp } from "./config.ts";
 import { secretName, unsetEnv } from "./env-file.ts";
 import type { Kv } from "./store.ts";
 
@@ -19,12 +20,26 @@ export function editJson(file: string, change: (json: any) => void): void {
 
 const fileFor = (cfg: PineConfig, agentId?: string) => (agentId ? path.join(cfg.agents[agentId].dir, "agent.json") : path.join(cfg.home, "pine.json"));
 
-export function validateServer(cfg: PineConfig, name: string, server: McpServerConfig, agentId?: string): void {
+/** Validate the proposal and pin its folder once, before writing any configuration. */
+export function validateServer(cfg: PineConfig, name: string, server: McpServerConfig, agentId?: string): McpServerConfig {
 	if (agentId && !Object.hasOwn(cfg.agents, agentId)) throw new Error(`unknown agent "${agentId}"`);
 	// An existing name may overlap with Object.prototype. Only replace it in its original scope.
 	const target = agentId ? cfg.agents[agentId].mcp : cfg.mcp;
 	if (!/^[A-Za-z0-9_-]{1,40}$/.test(name) || (Object.hasOwn(Object.prototype, name) && !Object.hasOwn(target, name))) throw new Error(`"${name}" is not a usable server name (letters, digits, - and _)`);
 	if (!server.url && !server.command && !server.pine) throw new Error("an MCP server needs a url, a command, or the name of a bundled server");
+	if (server.project !== undefined) {
+		if (server.session !== undefined) throw new Error("a project MCP server cannot also have a session");
+		const project = mcpFolder(server.project);
+		if (!project || project.includes("${") || /[\x00-\x1f]/.test(project)) throw new Error("Project folder must be an absolute path to an existing directory on the Pine host.");
+		server = { ...server, project, ...(server.command ? { sandboxed: true } : {}) };
+	}
+	// Project names also identify permission rules, OAuth state and tool routers. Never silently
+	// overwrite, widen or alias a project entry when adding another server.
+	for (const servers of [cfg.mcp, ...Object.values(cfg.agents).map((a) => a.mcp)]) {
+		for (const [other, entry] of Object.entries(servers)) {
+			if ((server.project !== undefined || entry.project !== undefined) && mcpNamespace(name) === mcpNamespace(other)) throw new Error("That MCP server name is taken. Pick another name or remove the existing server first.");
+		}
+	}
 	if (server.agents !== undefined) {
 		if (!Array.isArray(server.agents) || server.agents.some((id) => typeof id !== "string")) throw new Error("The agents field must be a list of agent IDs.");
 		if (!agentId) for (const id of server.agents) if (id !== "*" && !Object.hasOwn(cfg.agents, id)) throw new Error(`unknown agent "${id}"`);
@@ -38,6 +53,7 @@ export function validateServer(cfg: PineConfig, name: string, server: McpServerC
 		}
 		if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) throw new Error("a remote MCP server must use https");
 	}
+	return server;
 }
 
 /**
@@ -83,7 +99,7 @@ function serverKeys(server?: McpServerConfig): string[] {
  * and the loaded configuration are both updated; sessions pick the server up when they next start.
  */
 export function addServer(cfg: PineConfig, name: string, server: McpServerConfig, agentId?: string): void {
-	validateServer(cfg, name, server, agentId);
+	server = validateServer(cfg, name, server, agentId);
 	let drop: string[] = [];
 	editJson(fileFor(cfg, agentId), (json) => {
 		// Promote a conversation server in place, keeping keys the replacement still uses.
@@ -204,6 +220,8 @@ export interface ServerInfo {
 	scope: string;
 	/** The one conversation of that agent that has it, when it was added for a conversation alone. */
 	session?: string;
+	/** Only in this opened folder or a descendant. */
+	project?: string;
 	/** Agents that end up with it. */
 	agents: string[];
 	target: string;
@@ -223,9 +241,9 @@ export function listServers(cfg: PineConfig): ServerInfo[] {
 			const scope = s.agents ?? ["*"];
 			return a.globalMcp === true ? scope.includes("*") || scope.includes(a.id) : Array.isArray(a.globalMcp) && a.globalMcp.includes(name);
 		});
-		out.push({ name, scope: "global", agents: agents.map((a) => a.id), target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false });
+		out.push({ name, scope: "global", ...(s.project ? { project: s.project } : {}), agents: agents.map((a) => a.id), target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false });
 	}
-	for (const a of Object.values(cfg.agents)) for (const [name, s] of Object.entries(a.mcp)) out.push({ name, scope: a.id, ...(s.session ? { session: s.session } : {}), agents: [a.id], target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false });
+	for (const a of Object.values(cfg.agents)) for (const [name, s] of Object.entries(a.mcp)) out.push({ name, scope: a.id, ...(s.session ? { session: s.session } : {}), ...(s.project ? { project: s.project } : {}), agents: [a.id], target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false });
 	return out;
 }
 
@@ -284,7 +302,9 @@ export async function serverStates(cfg: PineConfig): Promise<Record<string, stri
 	const all: Record<string, McpServerConfig> = Object.create(null);
 	for (const a of Object.values(cfg.agents)) Object.assign(all, a.mcp);
 	Object.assign(all, cfg.mcp);
-	const enabled = Object.fromEntries(Object.entries(all).filter(([, s]) => s.enabled !== false));
+	// Settings and `mcp list` have no opened folder. A status probe would start local programs
+	// outside their project (and outside the conversation sandbox).
+	const enabled = Object.fromEntries(Object.entries(all).filter(([, s]) => s.enabled !== false && s.project === undefined));
 	if (!Object.keys(enabled).length) return {};
 	const { out } = await piMcp(cfg, enabled, ["list"], { capture: true });
 	const states: Record<string, string> = Object.create(null);

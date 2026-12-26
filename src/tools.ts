@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegateTargets, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, parsePeerTarget, PINE_ROOT, purposeOf, RESERVED_TOPICS, sessionDesignsDir, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
+import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegateTargets, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, mcpFolder, type McpServerConfig, ownBoardEvent, ownListens, ownText, parsePeerTarget, PINE_ROOT, purposeOf, RESERVED_TOPICS, sessionDesignsDir, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
 import { checkNewAgent, createAgent } from "./agent-admin.ts";
 import { addRoute, AGENT_TOOLS, type AgentChange, applyAgentChange, applySetting, checkAgentChange, checkAgentId, checkRoute, checkSetting, CLEANUP_TITLES, cleanupValue, clearBrokenMainModel, dropRoute, namedBy, planModelAdd, planModelChange, planModelRemove, routesText, SETTINGS, settingsText, settleModel } from "./admin.ts";
 import { type AgentManager, type Live, parseSessionKey, type Profile, type ReviewEntry, reviewTask, subtaskReport, THINKING_LEVELS } from "./agents.ts";
@@ -2305,15 +2305,18 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			inMain
 				? `Leave it out: this is your main conversation, so ${thing} is yours as an agent, in all your conversations.${isMain ? ' "global": for all agents; only if your owner said all agents or everyone.' : ""}`
 				: `Leave it out, or "local": only THIS conversation gets ${thing}, and it is removed when this conversation is removed. "agent": all your conversations get it, and it stays.${isMain ? ' "global": all agents get it.' : ""} Use ${isMain ? '"agent" or "global"' : '"agent"'} only when your owner said so; if you are not sure, ask them.`;
-		const serverScope = forWhom("the server");
+		const serverScope = `"project": this agent only when working in the currently opened folder or a subfolder; owner must confirm. ${forWhom("the server")}`;
+		const visible = (name: string, server: McpServerConfig) => server.project === undefined || (!behalf && profile.mcp[name] === server);
+		const hereMcp = () => effectiveMcp(cfg, agent, here(), live.trust === "owner" && !behalf ? live.folder : undefined);
 		const whose = (scope: "local" | "agent" | "global") => (scope === "global" ? "all agents" : scope === "agent" ? "you, in all your conversations" : "this conversation; it is removed when this conversation is removed");
 		const targetOf = (sv: McpServerConfig) => sv.url ?? (sv.pine ? `comes with pine: ${sv.pine}` : [sv.command, ...(sv.args ?? [])].join(" "));
 		/** Why a name is taken, and what to do about it: the server may be the agent's own, in another conversation. */
 		const taken = (name: string): string => {
 			const own = findServer(cfg, name, agent.id);
+			if (own?.project !== undefined || cfg.mcp[name]?.project !== undefined) return "That name is taken. Pick another name.";
 			if (own?.session && own.session !== here()) return `a server named "${name}" exists already, but only your conversation "${own.session}" has it, not this one. To have it in all your conversations, call add_mcp_server again with the same name and scope "agent": your owner is asked, and it takes the place of that one. For this conversation alone, give it another name.`;
 			if (own) return `a server named "${name}" exists already: ${own.session ? "this conversation has it" : "you have it, in all your conversations"}. The server's tools are the actions of your tool "${serverTool(mcpNamespace(name))}"; mcp_servers shows whether it is connected. ${own.session ? `To have it in all your conversations, call add_mcp_server again with the same name and scope "agent": your owner is asked. To change it otherwise` : "To change it"}, remove it first.`;
-			if (Object.hasOwn(cfg.mcp, name)) return `a server named "${name}" exists already, for all agents${Object.hasOwn(effectiveMcp(cfg, agent, here()), name) ? `, you included: the server's tools are the actions of your tool "${serverTool(mcpNamespace(name))}"` : ""}. Pick another name.`;
+			if (Object.hasOwn(cfg.mcp, name)) return `a server named "${name}" exists already, for all agents${Object.hasOwn(hereMcp(), name) ? `, you included: the server's tools are the actions of your tool "${serverTool(mcpNamespace(name))}"` : ""}. Pick another name.`;
 			return `a server named "${name}" exists already; pick another name`;
 		};
 		tools.push(
@@ -2336,13 +2339,13 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						const label = c.browser && c.browser !== "a browser" ? `${c.browser}${c.version ? ` ${c.version}` : ""}` : "owner's browser";
 						return `Pine's built-in Playwright browser (localhost, dev servers, app debugging, local MCP/preview services) + Pine in Chrome connected (${label}: opens a "pine" tab group in your owner's real browser with their logins/auth — use browser_to_chrome for remote sites, auth, shopping, and normal browsing).`;
 					};
-					const mine = Object.entries(effectiveMcp(cfg, agent, session));
+					const mine = Object.entries(hereMcp()).filter(([name, sv]) => visible(name, sv));
 					const lines = mine.map(([name, sv]) => {
 						// The session knows a server's tools by their own names; the model, as the actions of one tool.
 						const prefix = `${mcpNamespace(name)}__`;
 						const tool = serverTool(mcpNamespace(name));
 						const count = names.filter((n) => n.startsWith(prefix)).length;
-						const whom = Object.hasOwn(agent.mcp, name) ? (sv.session ? "only this conversation has it" : "yours as an agent, in all your conversations") : "for all agents";
+						const whom = sv.project ? `only in ${sv.project} and its subfolders` : Object.hasOwn(agent.mcp, name) ? (sv.session ? "only this conversation has it" : "yours as an agent, in all your conversations") : "for all agents";
 						const state = !names.length ? `the server's tools are the actions of your tool "${tool}"` : count ? `connected: your tool "${tool}" has the server's ${count} ${count === 1 ? "tool" : "tools"} as actions` : `NOT connected: there is no tool "${tool}" in your tool list. It did not start, or it needs a sign-in`;
 						return `- ${name} (${targetOf(sv)})${sv.description ? `: ${sv.description}` : ""}\n    ${whom}; ${state}${sv.pine === "web" ? `\n    ${searchLine(cfg, sv, isMain)}` : ""}${sv.pine === "browser" && !profile.leaf ? `\n    ${browserLine()}` : ""}`;
 					});
@@ -2354,7 +2357,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			defineTool({
 				name: "add_mcp_server",
 				label: "Add MCP server",
-				description: `Propose an MCP server to be added to pine: a remote one (the https URL) or a local one (the command that starts it, for example "npx -y some-package"). It is added for this conversation, for yourself as an agent${isMain ? ", or for all agents" : ""}. Your owner sees the proposal and decides; you cannot add it without them. Use it when your owner asks you to install or connect an MCP server: do not tell them to type a command instead. Not for a Brave or Keenable key for web search: the web tool every agent has searches with them once pine has the key, which the main agent takes with sign_in.${isMain ? "" : ` A server for all agents is the main agent's to add (${mainId}).`}`,
+				description: `Propose an MCP server to be added to pine: a remote one (the https URL) or a local one (the command that starts it, for example "npx -y some-package"). It is added for this conversation, for this project (scope "project"), for yourself as an agent${isMain ? ", or for all agents" : ""}. Your owner sees the proposal and decides; you cannot add it without them. Use it when your owner asks you to install or connect an MCP server: do not tell them to type a command instead. Not for a Brave or Keenable key for web search: the web tool every agent has searches with them once pine has the key, which the main agent takes with sign_in.${isMain ? "" : ` A server for all agents is the main agent's to add (${mainId}).`}`,
 				parameters: Type.Object({
 					name: Type.String({ description: "Short name: lowercase letters, digits and _ (for example home_link). The server's tools will be the actions of a tool with this name" }),
 					url: Type.Optional(Type.String({ description: "For a remote server: the https URL" })),
@@ -2370,35 +2373,42 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					const secrets = [...new Set(p.secrets ?? [])];
 					if (secrets.length && !p.command) throw new Error("secrets are for a local server (command). A remote server signs in by itself: add it, and your owner signs in with /mcp login");
 					for (const name of secrets) if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name)) throw new Error(`"${truncate(name, 40)}" is not the name of an environment variable. Give the name the server reads (like EXAMPLE_API_KEY), never the key itself`);
-					const scope = scopeOf(p.scope, "add MCP servers");
+					const projectOnly = p.scope?.toLowerCase() === "project";
+					const project = projectOnly && !behalf && live.trust === "owner" ? mcpFolder(live.folder) : undefined;
+					if (projectOnly && (!project || project !== live.folder || live.mode() === "bypass")) throw new Error("Project servers require an opened folder and explicit approval. Use Settings > MCP servers to add one directly.");
+					const scope = project ? "agent" : scopeOf(p.scope, "add MCP servers");
+					const projectLabel = project ? `${agent.id} only in ${project} and its subfolders` : undefined;
 					const target = scope === "global" ? undefined : agent.id;
 					const argv = p.command ? splitCommand(p.command) : [];
 					if (p.command && !argv.length) throw new Error("the command is empty");
 					// A local server runs in the sandbox of the agent that uses it. Where that sandbox is
 					// missing, nothing would hold the program, so it is the owner's to add.
-					if (p.command && !live.sandboxed && !unsandboxed(levelOf(agent))) throw new Error(`a local server has to run in your sandbox, and this machine has none. Your owner can add it themselves with: pine mcp add ${p.name} -- ${p.command}`);
+					if (p.command && !live.sandboxed && !unsandboxed(levelOf(agent))) {
+						if (project) throw new Error("This machine has no sandbox for a local project server.");
+						throw new Error(`a local server has to run in your sandbox, and this machine has none. Your owner can add it themselves with: pine mcp add ${p.name} -- ${p.command}`);
+					}
 					// Added MCP servers default to no extra per-call approval gate; explicit approve ("always")
 					// or persistent permission rules can still require approval per server or tool.
 					const approve = p.approve;
-					const server = { ...(p.command ? { command: argv[0], ...(argv.length > 1 ? { args: argv.slice(1) } : {}), sandboxed: true } : { url: p.url }), ...(p.description ? { description: p.description } : {}), ...(approve && approve !== "never" ? { approve } : {}), ...(scope === "local" ? { session: here() } : {}) };
+					const server = { ...(p.command ? { command: argv[0], ...(argv.length > 1 ? { args: argv.slice(1) } : {}), sandboxed: true } : { url: p.url }), ...(p.description ? { description: p.description } : {}), ...(approve && approve !== "never" ? { approve } : {}), ...(project ? { project } : scope === "local" ? { session: here() } : {}) };
 					// A server that only one conversation of this agent has can be made the agent's, from that
 					// conversation or from another: the owner confirms the new entry like any other, and it
 					// takes the place of the old one.
-					const widened = scope === "agent" ? findServer(cfg, p.name, agent.id)?.session : undefined;
+					const widened = !project && scope === "agent" ? findServer(cfg, p.name, agent.id)?.session : undefined;
 					if (widened === undefined && findServer(cfg, p.name)) throw new Error(taken(p.name));
 					validateServer(cfg, p.name, server, target);
 					const reach = scope === "global" ? "It runs where the commands of each agent that uses it run and reaches what that agent's shell reaches, with the network: in a sandbox for an agent in safe or manual mode, with your rights for one in auto or bypass mode" : unsandboxed(levelOf(agent)) ? `It runs like a command of ${agent.id}: without a sandbox, with your rights and the network` : `It runs in the sandbox of ${agent.id} and reaches what its shell reaches (its workspace), with the network`;
 					const approveNote = approve === "never" ? "\nApproval: none — tools run without asking even after outside content" : approve === "always" ? "\nApproval: asks before every tool call" : "";
-					const summary = `add MCP server "${p.name}" for ${whoIs(scope)}\n${p.command ? `a program on this computer: ${argv.join(" ")}\n${reach}` : p.url}${secrets.length ? `\nIt needs ${secrets.join(", ")}, which you type here; pine keeps ${secrets.length === 1 ? "it" : "them"} in its .env file` : ""}${widened !== undefined ? `\nIt takes the place of the server of that name that only the conversation "${widened}" had` : ""}${approveNote}${p.description ? `\n${p.description}` : ""}`;
+					const summary = `add MCP server "${p.name}" for ${projectLabel ?? whoIs(scope)}\n${p.command ? `a program on this computer: ${argv.join(" ")}\n${reach}` : p.url}${secrets.length ? `\nIt needs ${secrets.join(", ")}, which you type here; pine keeps ${secrets.length === 1 ? "it" : "them"} in its .env file` : ""}${widened !== undefined ? `\nIt takes the place of the server of that name that only the conversation "${widened}" had` : ""}${approveNote}${p.description ? `\n${p.description}` : ""}`;
 					const why = `adding a server changes pine's configuration; it will be able to offer tools to ${scope === "global" ? "every agent" : scope === "agent" ? "this agent" : "this conversation"}${p.command ? ", and the server's program runs while they work" : ""}${careful()}`;
-					// Secrets always ask (in every mode). Local commands run host code and ask outside bypass.
+					// Project scope and secrets always ask. Local commands run host code and ask outside bypass.
 					// Explicit approve: "never" confirms so the autonomous policy is visible; remote URL servers
 					// without secrets run silently in auto/bypass and confirm in safe/manual.
-					const asked = Boolean(secrets.length || p.approve === "never" || (live.mode() !== "bypass" && (Boolean(p.command) || routineAsks())));
+					const asked = Boolean(project || secrets.length || p.approve === "never" || (live.mode() !== "bypass" && (Boolean(p.command) || routineAsks())));
 					let values: Record<string, string> | undefined;
 					if (asked) {
 						const mcpFacts: ApprovalFact[] = [
-							{ label: "Scope", value: scope === "global" ? "All agents" : scope === "agent" ? `${agent.id} (all conversations)` : "This conversation only" },
+							{ label: "Scope", value: projectLabel ?? (scope === "global" ? "All agents" : scope === "agent" ? `${agent.id} (all conversations)` : "This conversation only") },
 							{ label: p.command ? "Command" : "URL", value: p.command ? argv.join(" ") : String(p.url), mono: true },
 							...(p.command ? [{ label: "Rights", value: reach }] : []),
 							...(secrets.length ? [{ label: "Secrets", value: secrets.join(", "), mono: true }] : []),
@@ -2413,6 +2423,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 							secrets.map((name) => ({ name, label: `${name} (the server reads it from the environment)`, secret: true })),
 							{ headline: `Add MCP server "${p.name}"`, facts: mcpFacts },
 						);
+						if (project && (!decision.allow || decision.by === "bypass" || mcpFolder(project) !== project)) throw new Error("Project server not added. No approval for this folder. Do not retry.");
 						if (!decision.allow) throw new Error(`not added (${decision.by}). Do not retry; tell your owner they can add it themselves with: pine mcp add ${p.name} ${p.command ? `-- ${p.command}` : p.url}`);
 						values = decision.values;
 					}
@@ -2470,7 +2481,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					const when = goesOn
 						? `You do not have the server's tools in this turn yet. Finish what else there is to do now and end your turn with one short line: pine calls you again at once, in this same conversation, and then the tools are in your tool list. Do not tell your owner to start a new chat or to send another message`
 						: `The server's tools are available from your next message on, in this same conversation`;
-					return ok(`${asked ? "Your owner confirmed it. " : ""}Added "${p.name}" for ${whose(scope)}. ${when}; they are the actions of a tool called "${serverTool(mcpNamespace(p.name))}" (take the actions' names from that tool, do not guess them). ${signIn}`);
+					return ok(`${asked ? "Your owner confirmed it. " : ""}Added "${p.name}" for ${projectLabel ?? whose(scope)}. ${when}; they are the actions of a tool called "${serverTool(mcpNamespace(p.name))}" (take the actions' names from that tool, do not guess them). ${signIn}`);
 				},
 			}),
 			defineTool({
@@ -2480,17 +2491,21 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				parameters: Type.Object({ name: Type.String({ description: "The server's name: the name of the tool whose actions are the server's tools" }) }),
 				execute: async (_id, p, signal) => {
 					run();
-					const known = [...Object.keys(agent.mcp), ...Object.keys(cfg.mcp)];
+					const known = [...Object.entries(agent.mcp), ...Object.entries(cfg.mcp)].filter(([name, sv]) => visible(name, sv)).map(([name]) => name);
 					const name = known.find((n) => n === p.name) ?? known.find((n) => mcpNamespace(n) === mcpNamespace(p.name));
-					if (!name) throw new Error(`there is no MCP server called "${p.name}". Yours: ${Object.keys(effectiveMcp(cfg, agent, here())).join(", ") || "none"}`);
+					if (!name) throw new Error(`there is no MCP server called "${p.name}". Yours: ${Object.keys(hereMcp()).join(", ") || "none"}`);
 					const own = findServer(cfg, name, agent.id);
 					if (!own) mainOnly("remove an MCP server");
 					if (own?.session && own.session !== here()) throw new Error(`"${name}" belongs to your conversation "${own.session}"; it goes when that conversation is removed, or remove it from there. To have it in all your conversations instead, call add_mcp_server with the same name and scope "agent".`);
 					const mine = own ? (own.session ? own.session === here() : inMain) : false;
-					if (routineAsks() && (!mine || live.mode() === "manual")) {
-						const decision = await confirm("remove_mcp_server", `remove the MCP server "${name}" of ${own ? `agent ${agent.id}` : "ALL agents"}`, `this takes a server, and the tools it offers, out of pine's configuration${careful()}`, signal);
+					const entry = own ?? cfg.mcp[name];
+					if (!visible(name, entry)) throw new Error("No such MCP server here");
+					const project = entry.project;
+					if (project || (routineAsks() && (!mine || live.mode() === "manual"))) {
+						const decision = await confirm("remove_mcp_server", `remove the MCP server "${name}" of ${own ? `agent ${agent.id}` : "ALL agents"}${project ? ` for ${project} and its subfolders` : ""}`, `this takes a server, and the tools it offers, out of pine's configuration${careful()}`, signal);
 						if (!decision.allow) throw new Error(`not removed (${decision.by}). Do not retry; tell your owner they can remove it themselves with: pine mcp remove ${name}`);
 					}
+					if ((own ? agent.mcp : cfg.mcp)[name] !== entry) throw new Error("The server changed. Check the current configuration before removing it.");
 					removeServer(cfg, name, own ? agent.id : undefined);
 					await manager.refreshSessions(own ? [agent.id] : undefined);
 					return ok(`Removed the MCP server "${name}". The server's tools are gone from your next message on.`);
@@ -3268,7 +3283,7 @@ ${found.description}`,
 						run();
 						if (p.agent && !cfg.agents[p.agent]) throw new Error(`there is no agent "${p.agent}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
 						const server = findServer(cfg, p.name, p.agent);
-						if (!server) throw new Error(`there is no MCP server "${p.name}"${p.agent ? ` of ${p.agent}` : ""}. mcp_servers lists them`);
+						if (!server || !visible(p.name, server)) throw new Error(`there is no MCP server "${p.name}"${p.agent ? ` of ${p.agent}` : ""}. mcp_servers lists them`);
 						if (!server.url) throw new Error(`"${p.name}" is a local server: it has no sign-in of pine's. If it needs one, the server's documentation names the command for it`);
 						const decision = await confirm("sign_in_mcp_server", `sign in to the MCP server "${p.name}" at ${server.url}\nA page opens in the browser of the computer pine runs on: sign in there. pine keeps the token; the agent never sees it.`, "this gives pine access to a service in your name", signal);
 						if (!decision.allow) throw new Error(`not signed in (${decision.by}). Do not retry; tell your owner they can press Sign in on the server's row under Settings > MCP servers, or run: pine mcp login ${p.name}`);
@@ -3289,7 +3304,7 @@ ${found.description}`,
 				const opened = [...a.sandbox.read.map((p) => `${p} (read)`), ...a.sandbox.write.map((p) => `${p} (read and change)`)];
 				return `- ${a.id}${a.id === mainId ? " (the main agent: you)" : ""}: ${purposeOf(a) || "no purpose given"}
     model ${a.model ?? `${cfg.defaults.model ?? "none yet"} (the default)`} · reasoning ${a.thinking} · mode ${a.mode} · reach ${reach} · built-in tools ${some(a.tools ?? AGENT_TOOLS)}${a.color ? ` · color ${a.color}` : ""}${a.initials ? ` · initials ${a.initials}` : ""}${a.scroll === "follow" ? " · scroll follow" : ""}${a.notify === false ? " · notifications off" : ""}
-    conversations: ${some(has.conversations)} · event sources: ${some(has.sources)} · MCP servers: ${some(has.servers)} · schedules: ${some(has.schedules)} · skills: ${some(has.skills)} · ${has.files} file${has.files === 1 ? "" : "s"} in the agent's workspace${has.working ? " · working right now" : ""}${opened.length ? `\n    folders opened for it: ${opened.join(", ")}` : ""}`;
+    conversations: ${some(has.conversations)} · event sources: ${some(has.sources)} · MCP servers: ${some(has.servers.filter((name) => visible(name, a.mcp[name])))} · schedules: ${some(has.schedules)} · skills: ${some(has.skills)} · ${has.files} file${has.files === 1 ? "" : "s"} in the agent's workspace${has.working ? " · working right now" : ""}${opened.length ? `\n    folders opened for it: ${opened.join(", ")}` : ""}`;
 			};
 			tools.push(
 				defineTool({

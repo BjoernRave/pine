@@ -911,6 +911,7 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 		// Only the main agent sets things up for all agents: the choice is there for whom the tool itself names it to.
 		if (!f.prefix && k === "scope") {
 			const all = /global/.test(String(v?.description ?? ""));
+			if (t.name === "add_mcp_server") return { type: "string", enum: ["local", "project", "agent", ...(all ? ["global"] : [])], description: "Leave out unless asked. Project: this agent in the opened folder and subfolders, with owner confirmation." };
 			return { type: "string", enum: [...(t.name === "unsubscribe" ? ["local", "agent", "all"] : ["local", "agent"]), ...(all ? ["global"] : [])], description: t.name === "board_post" ? `needed for a new board with a name, whom it is for: local (this conversation only), agent (all your conversations)${all ? ", global (all agents)" : ""}` : `whom it is for; leave it out unless your owner says it is for you as an agent${all ? ", or for all agents" : ""}` };
 		}
 		const lean = leanSchema(v, "none", 1);
